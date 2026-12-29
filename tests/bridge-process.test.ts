@@ -1,0 +1,298 @@
+import { type ChildProcess, spawn } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { afterAll, describe, expect, it } from "vitest";
+import type { BridgeMessage, WindowMessage } from "../src/bridge/protocol.ts";
+import { parseWindowMessage } from "../src/bridge/protocol.ts";
+
+const main = join(import.meta.dirname, "../src/bridge/main.ts");
+const cleanups: (() => void)[] = [];
+afterAll(() => {
+  for (const cleanup of cleanups.splice(0).reverse()) cleanup();
+});
+
+/**
+ * The model is a function of the last user text, in a host file like the owner's. The process,
+ * store, permissions and sandbox are real; nothing reaches a network or a credential.
+ */
+const host = `
+const usage = { status: "final", inputTokens: 100, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 };
+const origin = { provider: "fake", model: "fake-model" };
+let n = 0;
+const text = (m) => m.content.filter((p) => p.type === "text" && !p.text.startsWith("Runtime notice")).map((p) => p.text).join("\\n").split("\\nRuntime notice")[0];
+async function* stream(request, signal) {
+  const users = request.messages.filter((m) => m.role === "user" && text(m).trim());
+  const at = request.messages.lastIndexOf(users.at(-1)), said = text(users.at(-1));
+  const used = request.messages.slice(at).flatMap((m) => m.content).filter((p) => p.type === "tool_result").length;
+  const say = async function* (t) {
+    yield { type: "text_delta", index: 0, text: t.slice(0, 2) };
+    yield { type: "text_delta", index: 0, text: t.slice(2) };
+    yield { type: "part_completed", index: 0, part: { type: "text", text: t } };
+    yield { type: "completed", stopReason: "end_turn", providerStopReason: null, usage };
+  };
+  const call = async function* (name, args) {
+    const id = "call_" + process.pid + "_" + n++;
+    yield { type: "part_completed", index: 0, part: { type: "tool_call", callId: id, providerCallId: id, providerItemId: null, name, rawArguments: JSON.stringify(args), argumentsSource: "verbatim" } };
+    yield { type: "completed", stopReason: "tool_use", providerStopReason: null, usage };
+  };
+  if (/slow/.test(said)) await new Promise((r) => { const t = setTimeout(r, 1500); signal.addEventListener("abort", () => { clearTimeout(t); r(); }, { once: true }); });
+  if (signal.aborted) return yield { type: "error", error: { kind: "cancelled", message: "aborted", partialOutput: false, usage } };
+  if (/balance/.test(said)) return yield { type: "error", error: { kind: "auth", message: "DeepSeek account balance is unavailable", partialOutput: false, usage } };
+  if (/badkey/.test(said)) return yield { type: "error", error: { kind: "auth", message: "DeepSeek HTTP 401", partialOutput: false, usage } };
+  if (/loop/.test(said) && !request.toolChoice) return yield* call("list", { path: "." });
+  if (/create/.test(said) && !used) return yield* call("create", { path: "made.txt", text: "one\\n" });
+  if (/shell/.test(said) && !used) return yield* call("shell", { command: "echo hi > shell.txt && cat shell.txt" });
+  if (/tools/.test(said)) return yield* say(request.tools.map((t) => t.name).join(","));
+  if (/system/.test(said)) return yield* say(request.system.map((p) => p.text).join("\\n"));
+  if (/recall/.test(said)) return yield* say(users.map(text).join("|"));
+  yield* say("heard " + said);
+}
+const profile = { origin, contextWindowTokens: 200000, maxOutputTokens: 8000, parallelToolCalls: true, reasoning: "none", promptCache: "none", editFormat: "search_replace" };
+export default {
+  model: origin,
+  limits: { maxModelRequests: 4 },
+  plugins: [{ plugin: { name: "provider-fake", apiVersion: 1, setup(h) { h.registerModelProvider({ id: "fake", models: [profile], createClient: () => ({ stream }) }); } } }],
+};
+`;
+
+function setup(source: string | null = host) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "moyyi-bridge-")));
+  cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, "home");
+  const workspace = join(root, "ws");
+  mkdirSync(home, { mode: 0o700 });
+  mkdirSync(workspace);
+  writeFileSync(join(workspace, "README.md"), "hello\n");
+  if (source !== null) writeFileSync(join(home, "host.mjs"), source);
+  return { root, home, workspace };
+}
+
+function open(home: string) {
+  const child: ChildProcess = spawn(process.execPath, [main, "serve", "--home", home], {
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  const seen: BridgeMessage[] = [];
+  const waiting: (() => void)[] = [];
+  createInterface({ input: child.stdout as NodeJS.ReadableStream }).on("line", (line) => {
+    seen.push(JSON.parse(line));
+    for (const wake of waiting.splice(0)) wake();
+  });
+  const exited = new Promise<number | null>((resolve) => child.on("exit", resolve));
+  cleanups.push(() => child.kill("SIGKILL"));
+  const until = async <T extends BridgeMessage["type"]>(type: T, count = 1) => {
+    for (;;) {
+      const found = seen.filter((m) => m.type === type);
+      const last = found[count - 1];
+      if (last) return last as Extract<BridgeMessage, { type: T }>;
+      await new Promise<void>((resolve) => waiting.push(resolve));
+    }
+  };
+  const send = (message: WindowMessage) => child.stdin?.write(`${JSON.stringify(message)}\n`);
+  const text = () => seen.map((m) => (m.type === "text" ? m.text : "")).join("");
+  const close = () => {
+    child.stdin?.end();
+    return exited;
+  };
+  return { seen, until, send, text, close, exited, child };
+}
+
+// Each case starts one or two Node processes with a real store; startup dominates under load.
+const slow = { timeout: 20_000 };
+
+describe.concurrent("window bridge", slow, () => {
+  it("creates a file only after the window allows it", async () => {
+    const { home, workspace } = setup();
+    const b = open(home);
+    b.send({ type: "start", workspace, permission: "work", text: "create" });
+    const ask = await b.until("ask");
+    expect(ask).toMatchObject({ tool: "create", detail: { path: "made.txt", after: "one\n" } });
+    expect(existsSync(join(workspace, "made.txt"))).toBe(false);
+    b.send({ type: "answer", id: ask.id, allow: true });
+    expect(await b.until("done")).toMatchObject({ outcome: "completed", heard: 0 });
+    expect(readFileSync(join(workspace, "made.txt"), "utf8")).toBe("one\n");
+    const tool = await b.until("tool");
+    expect(ask.call).toBe(tool.id);
+    expect(await b.until("result")).toMatchObject({ id: tool.id, status: "succeeded" });
+    expect(await b.until("usage", 2)).toMatchObject({ requests: 2, inputTokens: 200 });
+    expect(b.text()).toBe("heard create");
+    expect(await b.close()).toBe(0);
+  });
+
+  it("does not run a refused command, and runs an allowed one in the workspace", async () => {
+    const { home, workspace } = setup();
+    for (const allow of [false, true]) {
+      const b = open(home);
+      b.send({ type: "start", workspace, permission: "work", text: "shell" });
+      const ask = await b.until("ask");
+      expect(ask.detail.command).toContain("shell.txt");
+      b.send({ type: "answer", id: ask.id, allow });
+      await b.until("done");
+      expect((await b.until("result")).status).toBe(allow ? "succeeded" : "denied");
+      expect(existsSync(join(workspace, "shell.txt"))).toBe(allow);
+      await b.close();
+    }
+  });
+
+  it("denies writes and commands in view without asking", async () => {
+    const { home, workspace } = setup();
+    const b = open(home);
+    b.send({ type: "start", workspace, permission: "view", text: "create" });
+    await b.until("done");
+    expect(b.seen.some((m) => m.type === "ask")).toBe(false);
+    expect((await b.until("result")).status).not.toBe("succeeded");
+    expect(existsSync(join(workspace, "made.txt"))).toBe(false);
+    await b.close();
+  });
+
+  it("continues a session, and reports a missing or moved one as lost", async () => {
+    const { root, home, workspace } = setup();
+    const first = open(home);
+    first.send({ type: "start", workspace, permission: "view", text: "blue whale" });
+    const { session, model } = await first.until("ready");
+    expect(model).toBe("fake-model");
+    await first.until("done");
+    await first.close();
+    const again = open(home);
+    again.send({ type: "start", workspace, permission: "view", text: "recall", resume: session });
+    await again.until("done");
+    expect(again.text()).toContain("blue whale|recall");
+    // Replayed history is not reported as new activity.
+    expect(again.seen.filter((m) => m.type === "usage")).toHaveLength(1);
+    await again.close();
+    const other = join(root, "other");
+    mkdirSync(other);
+    for (const start of [
+      { workspace: other, resume: session },
+      { workspace, resume: "0".repeat(32) },
+      { workspace, resume: "../../etc" },
+    ]) {
+      const b = open(home);
+      b.send({ type: "start", permission: "view", text: "recall", ...start });
+      expect(await b.until("done")).toMatchObject({ outcome: "failed", code: "lost" });
+      await b.close();
+    }
+    for (const name of readdirSync(join(home, "sessions")))
+      expect(statSync(join(home, "sessions", name)).mode & 0o077).toBe(0);
+  });
+
+  it("runs two conversations at the same time", async () => {
+    const { home, workspace } = setup();
+    const both = [open(home), open(home)];
+    for (const [i, b] of both.entries())
+      b.send({ type: "start", workspace, permission: "view", text: `slow ${i}` });
+    for (const [i, b] of both.entries()) {
+      expect(await b.until("done")).toMatchObject({ outcome: "completed" });
+      expect(b.text()).toBe(`heard slow ${i}`);
+      await b.close();
+    }
+  });
+
+  it("hears a message sent during and just after a run", async () => {
+    const { home, workspace } = setup();
+    const b = open(home);
+    b.send({ type: "start", workspace, permission: "view", text: "slow" });
+    await b.until("ready");
+    b.send({ type: "say", text: "during" });
+    expect(await b.until("done")).toMatchObject({ outcome: "completed", heard: 1 });
+    expect(b.text()).toContain("heard during");
+    b.send({ type: "say", text: "after" });
+    expect(await b.until("done", 2)).toMatchObject({ outcome: "completed", heard: 2 });
+    expect(b.text()).toContain("heard after");
+    await b.close();
+  });
+
+  it("stops at once, also while an approval is open", async () => {
+    const { home, workspace } = setup();
+    const b = open(home);
+    b.send({ type: "start", workspace, permission: "work", text: "create" });
+    await b.until("ask");
+    b.send({ type: "stop" });
+    expect(await b.until("done")).toMatchObject({ outcome: "cancelled" });
+    expect(b.seen.some((m) => m.type === "unask")).toBe(true);
+    expect(existsSync(join(workspace, "made.txt"))).toBe(false);
+    await b.close();
+  });
+
+  it("answers within the owner's request limit", async () => {
+    const { home, workspace } = setup();
+    const b = open(home);
+    b.send({ type: "start", workspace, permission: "view", text: "loop" });
+    expect(await b.until("ready")).toMatchObject({ limit: 4 });
+    // The core reserves the last request for an answer without tools.
+    expect(await b.until("done")).toMatchObject({ outcome: "completed" });
+    expect(b.seen.filter((m) => m.type === "usage").at(-1)).toMatchObject({ requests: 4 });
+    await b.close();
+  });
+
+  it("names account failures", async () => {
+    const { home, workspace } = setup();
+    for (const [text, code] of [
+      ["balance", "balance"],
+      ["badkey", "auth"],
+    ] as const) {
+      const b = open(home);
+      b.send({ type: "start", workspace, permission: "view", text });
+      expect(await b.until("done")).toMatchObject({ outcome: "failed", code });
+      await b.close();
+    }
+  });
+
+  it("adds the window's guidance to the system context", async () => {
+    const { home, workspace } = setup();
+    const b = open(home);
+    b.send({ type: "start", workspace, permission: "view", text: "system", note: "WINDOW NOTE" });
+    await b.until("done");
+    expect(b.text()).toContain("WINDOW NOTE");
+    await b.close();
+  });
+
+  it("fails clearly without a usable host file, without echoing it", async () => {
+    for (const source of [null, 'throw Error("sk-secret")', "export default { model: null }"]) {
+      const { home, workspace } = setup(source);
+      const b = open(home);
+      b.send({ type: "start", workspace, permission: "view", text: "hi" });
+      const done = await b.until("done");
+      expect(done).toMatchObject({ outcome: "failed", code: "setup" });
+      expect(JSON.stringify(b.seen)).not.toContain("sk-secret");
+      await b.close();
+    }
+  });
+
+  it("ends when the window goes away", async () => {
+    const { home, workspace } = setup();
+    const b = open(home);
+    b.send({ type: "start", workspace, permission: "work", text: "create" });
+    await b.until("ask");
+    expect(await b.close()).toBe(0);
+  });
+});
+
+describe("window messages", () => {
+  it("accepts only exact known shapes", () => {
+    const start = { type: "start", workspace: "/w", permission: "work", text: "x" };
+    expect(parseWindowMessage(JSON.stringify(start))).toEqual(start);
+    for (const bad of [
+      "",
+      "[]",
+      "null",
+      '{"type":"grant"}',
+      '{"type":"answer","id":"a","allow":"yes"}',
+      JSON.stringify({ ...start, permission: "root" }),
+      JSON.stringify({ ...start, tools: { command: "x", args: [1] } }),
+      JSON.stringify({ ...start, tools: null }),
+    ])
+      expect(parseWindowMessage(bad)).toBeNull();
+  });
+});

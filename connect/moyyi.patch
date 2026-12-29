@@ -1,0 +1,647 @@
+diff --git a/AGENTS.md b/AGENTS.md
+index f667e7e..3c68495 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -14,6 +14,7 @@
+ npm start        # 打包并打开
+ npm run build    # 只打包，得到 build/moyyi.app
+ npm test         # 核心测试，约 1 分钟；真的 claude、codex 程序 + 假模型，不花额度
++                 # 要连 Harness 一起测：TEST_HARNESS=<moyyi-harness 的 dist/bridge/main.js> npm test
+ ```
+ 
+ 界面走一遍：`PW=<装了 playwright-core 的 package.json> EXE=<Chromium 程序> OUT=<截图文件夹> node test/ui.mjs chromium [场景名，可以写正则]`。这台电脑上 Playwright 的 WebKit 会卡住，用 Chromium。
+@@ -24,7 +25,7 @@ npm test         # 核心测试，约 1 分钟；真的 claude、codex 程序 +
+ 
+ - **先画板，后代码。** 界面改动先在画板上调好，看过同意了再做进来。
+ - **保持轻。** 不加依赖包，不加打包工具。能做成插件的就做成插件。
+-- **不花钱。** 只用会员额度，不碰按量计费。用真模型试之前先问。
++- **不花钱。** 只用会员额度。唯一的例外是 Harness：默认关闭，只在用户选择它时才用，绝不自动换过去。用真模型试之前先问。
+ - **不碰账号。** 登录只打开官方命令，密码由本人填。
+ - **不能丢东西。** 改文件前留副本；存下来的格式变了，旧对话要照样打得开。
+ - **这个仓库是公开的。** 不提交个人信息、对话记录、密钥和本机路径。推送、开 PR 之前先问。
+diff --git a/README.md b/README.md
+index b4f823e..969f606 100644
+--- a/README.md
++++ b/README.md
+@@ -21,6 +21,7 @@ npm test         # 核心测试：真的 claude 和 codex 程序 + 假模型，
+ | --- | --- |
+ | `core/claude.js` | 跟 `claude` 程序来回说话：过程、审批、停下、续接、报错 |
+ | `core/codex.js` | 跟 `codex` 程序做同样的事，走它的 `app-server` |
++| `core/harness.js` | 跟 `moyyi-harness` 做同样的事。它按量计费，默认关闭 |
+ | `core/safe.js` | 哪些命令只是看看，可以替你放行；哪些可以在一段对话里不再问 |
+ | `core/say.js` | 两家共用的话：接力的规矩、交接那一行 |
+ | `core/agents.js` | 接了哪几个 Agent |
+@@ -147,6 +148,14 @@ Codex 自己的“工作区内修改”删文件不问，所以 moyyi 让它每
+   这个消息是跟着回答一起来的，所以刚好跨过去的那一次请求可能已经算进去了。想完全不扣，要在两家的账号里关掉额外付费。
+ - Codex 用密钥登录就是按量计费，moyyi 不用它，会请你换成会员登录。
+ 
++**例外是 Harness**：moyyi 以前自己写的核心，单独装的程序（`moyyi-harness`），用 API 密钥，按量计费。电脑上没装就不会出现。
++
++- 默认关闭，要在“设置”里启用。启用以后，也只有选择它或输入 `@Harness` 才会用；光提到名字不算。
++- 会员额度用完，不会自动换成它，也不会建议换成它。它不能设成新对话默认的 Agent，也不用来写插件。
++- 每轮最多请求几次写在它自己的设置里，到了就停。回复上面写着这一段请求了几次。
++- 权限、审批、撤销、插件都跟另外两家一样。它看不到图片。
++- moyyi 不读它的密钥，也不替它留一份程序。
++
+ 正在做的时候不能换权限和模型，界面上显示的就是这一轮真正在用的。
+ 
+ ## 改动怎么来的
+diff --git a/core/agents.js b/core/agents.js
+index 59a5be9..2533413 100644
+--- a/core/agents.js
++++ b/core/agents.js
+@@ -1,13 +1,16 @@
+ import { homedir } from 'node:os'
+ import { lookClaude, runClaude } from './claude.js'
+ import { lookCodex, runCodex } from './codex.js'
++import { lookHarness, runHarness } from './harness.js'
+ import { ask, find, version } from './util.js'
+ 
+ /** Codex 桌面版里自带的程序，常比命令行装的新。太旧的用不了新模型 */
+ const DESK = ['ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex', 'Codex.app/Contents/Resources/codex'].flatMap((f) => [`/Applications/${f}`, `${homedir()}/Applications/${f}`])
+ 
+-/** 能接的 Agent。再接一家，就照 runClaude 写一个，加在这里 */
+-export const AG = { claude: { cmd: 'claude', run: runClaude, look: lookClaude }, codex: { cmd: 'codex', also: DESK, run: runCodex, look: lookCodex } }
++/** 能接的 Agent。再接一家，就照 runClaude 写一个，加在这里。paid 是按量计费的：默认关着，只在你指名时才用，绝不自动换过去 */
++export const AG = { claude: { cmd: 'claude', run: runClaude, look: lookClaude }, codex: { cmd: 'codex', also: DESK, run: runCodex, look: lookCodex }, harness: { cmd: 'moyyi-harness', run: runHarness, look: lookHarness, paid: true } }
++/** 走会员的那几家 */
++export const FREE = Object.keys(AG).filter((a) => !AG[a].paid)
+ for (const g of Object.values(AG)) g.at = (path) => [find(g.cmd, path), ...(g.also ?? []).map((f) => find(f, ''))].filter(Boolean) // 电脑上装在哪几处
+ 
+ const part = (v) => String(v ?? '').split(/[.-]/).map((x) => /^\d+$/.test(x) ? Number(x) : x)
+diff --git a/core/app.js b/core/app.js
+index 8ab6999..fce0f96 100644
+--- a/core/app.js
++++ b/core/app.js
+@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
+ import { execFile } from 'node:child_process'
+ import { existsSync, lstatSync, readFileSync, statSync } from 'node:fs'
+ import { basename, isAbsolute, join } from 'node:path'
+-import { AG } from './agents.js'
++import { AG, FREE } from './agents.js'
+ import { desk } from './desk.js'
+ import { risk } from './risk.js'
+ import { room } from './room.js'
+@@ -19,6 +19,7 @@ const LEAD = /^(?:(?:然后|之后|最后|先|再|完了|[改做写弄]完(?:了
+ const PASS = /^(?:检查|看看|看一下|看一眼|看|审|审查|复查|review|测试|测|验收|过一遍)\s*(?:一下|一遍|下)?$/i
+ const ACTION = /^(?:检查|复查|核对|看|修|做|查|审|写|改|测|优化|分析|处理|解决|去掉|去除|去重)(?!的|过|成|为|到)/
+ export const title = (text) => {
++  text = text.replace(/@harness\s*[，,：:]?\s*(?=\S)/i, '')
+   const parts = text.trim().split(/[，。！？,.!?\n]/).map((part) => part.trim()).filter(Boolean)
+   for (const [index, part] of parts.entries()) {
+     const clause = index ? part.replace(/^(?:(?:然后|接着|之后|最后|再(?!现|次))\s*)+/, '') : part
+@@ -39,7 +40,7 @@ export const title = (text) => {
+ }
+ const dir = (p) => { try { return statSync(p).isDirectory() } catch { return false } }, PERM = ['view', 'work', 'free']
+ /** 设置里能选的。别的一概不收 */
+-const SET = { perm: PERM, to: Object.keys(AG), look: ['auto', 'dark', 'light'], size: ['s', 'm', 'l'], send: ['enter', 'cmd'], limit: ['ask', 'swap', 'later'] }, TELL = { need: true, bad: true, plug: true, sound: false, dock: true }
++const SET = { perm: PERM, to: FREE, paid: ['off', 'on'], look: ['auto', 'dark', 'light'], size: ['s', 'm', 'l'], send: ['enter', 'cmd'], limit: ['ask', 'swap', 'later'] }, TELL = { need: true, bad: true, plug: true, sound: false, dock: true }
+ const V = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
+ const PIC = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' }, TYPE = Object.fromEntries(Object.entries(PIC).map(([t, e]) => [e, t]))
+ 
+@@ -57,7 +58,7 @@ export class App {
+   constructor({ store, emit, bins, env, plugs, keep }) {
+     Object.assign(this, { store, emit, bins, env, plugs, keep, since: new Map(), agents: {}, out: {}, left: {}, runs: new Map(), snaps: new Map(), dirty: new Map(), n: 0 })
+     store.told = (why) => emit({ e: 'disk', why }); this.space = new Space(store, emit)
+-    this.set = { ws: [], perm: 'work', to: 'claude', model: '', look: 'auto', size: 'm', send: 'enter', limit: 'ask', ...store.read('settings.json', {}) }; this.set.tell = { ...TELL, ...this.set.tell }
++    this.set = { ws: [], perm: 'work', to: 'claude', model: '', look: 'auto', size: 'm', send: 'enter', limit: 'ask', paid: 'off', ...store.read('settings.json', {}) }; this.set.tell = { ...TELL, ...this.set.tell }
+     this.here = store.read('here.json', {}); this.chats = new Map(store.chats().sort((a, b) => b.at - a.at).map((c) => [c.id, c]))
+     // 只有 Claude Code 那时存的对话，换成现在的写法
+     for (const c of this.chats.values()) { if (c.sid) c.who = { claude: { sid: c.sid, at: c.items.findLast((z) => z.k === 'ag')?.id, model: c.model } }; c.who ??= {}; delete c.sid; delete c.model }
+@@ -94,7 +95,7 @@ export class App {
+     const c = m.id && this.chats.get(m.id)
+     switch (m.c) {
+       case 'hello': this.all(); return this.look()
+-      case 'look': { const was = `${this.lost}`; if (`${this.miss()}` !== was) this.emit({ e: 'miss', list: this.lost }) } return m.back && Object.values(this.agents).every((a) => !a.found || a.login) ? this.fresh() : this.look()
++      case 'look': { const was = `${this.lost}`; if (`${this.miss()}` !== was) this.emit({ e: 'miss', list: this.lost }) } return m.back && FREE.every((a) => !this.agents[a]?.found || this.agents[a].login) ? this.fresh() : this.look()
+       case 'open': return c && this.whole(c)
+       case 'send': return this.send(m)
+       case 'again': return c && this.again(c)
+@@ -252,7 +253,7 @@ export class App {
+   async send({ id, ws, text, perm, att, to, team, same, notes: said }) {
+     text = String(text ?? '').trim(); att = (Array.isArray(att) ? att : []).filter((a) => a.path ? isAbsolute(a.path) && existsSync(a.path) : PIC[a.type] && /^[\w+/]+=*$/.test(a.data)).slice(0, 10); said = noted(said); if (!text && !att.length && !said.length) return
+     await this.runs.get(id)?.closing
+-    let c = this.chats.get(id); to = AG[to] ? to : c?.to ?? this.set.to; team = Array.isArray(team) ? [...new Set([to, ...team])].filter((a) => AG[a]) : []
++    let c = this.chats.get(id); to = AG[to] ? to : c?.to ?? this.set.to; team = Array.isArray(team) ? [...new Set([to, ...team])].filter((a) => AG[a] && (!AG[a].paid || this.set.paid === 'on')) : []
+     const made = !c; if (made) { if (id || !this.set.ws.includes(ws)) return; c = { id: randomUUID(), ws, t: title(text || att[0]?.n || '图片'), at: Date.now(), items: [], who: {} } }
+     // 图片存不进去就到这里为止，别的都还没动
+     const me = { k: 'me', x: text, ...(said.length && { notes: said }) }; if (att.length) me.att = att.map((a, i) => { if (a.path) return { n: basename(a.path), path: a.path }; const f = `${Date.now().toString(36)}${this.n++}-${i}.${PIC[a.type]}`; this.store.pic(c.id, f, Buffer.from(a.data, 'base64')); return { n: String(a.n || '图片').slice(0, 80), f } })
+@@ -284,7 +285,7 @@ export class App {
+ 
+   /* 额度用完 */
+   /** 还有谁能接着做：装好了、登录了、走会员，而且自己也没用完 */
+-  spare(a) { return Object.keys(AG).find((x) => x !== a && this.bins[x] && this.agents[x]?.login !== false && this.agents[x]?.how !== 'key' && !(this.out[x] > Date.now() / 1000)) }
++  spare(a) { return FREE.find((x) => x !== a && this.bins[x] && this.agents[x]?.login !== false && this.agents[x]?.how !== 'key' && !(this.out[x] > Date.now() / 1000)) }
+   /** 换一个接着做。做到哪了、改过什么一起带过去，原本归它的后面几步也换人 */
+   async swap(c, perm) {
+     await this.runs.get(c.id)?.closing; const z = c.items.at(-1); if (z?.err?.kind !== 'limit' || this.runs.has(c.id)) return
+@@ -347,6 +348,7 @@ export class App {
+   start(c, who, perm = this.perm(c), { text, pics }, lost = false) {
+     const n = NAME[who]
+     if (!dir(c.ws)) return this.fail(c, who, { kind: 'ws', x: '找不到工作区', more: `${c.ws}\n文件夹可能已移动或重命名。` })
++    if (AG[who].paid && this.set.paid !== 'on') return this.fail(c, who, { kind: 'none', x: `${n} 未启用`, more: '它按量计费，可以在设置的 Agent 中启用。' })
+     if (!this.bins[who]) return this.fail(c, who, { kind: 'none', x: `未安装 ${n}`, more: '安装后请重新打开 moyyi。' })
+     if (this.agents[who]?.how === 'key') return this.fail(c, who, { kind: 'login', x: `${n} 当前使用按量计费的密钥`, key: 1 })
+     const steps = new Map(), snap = perm === 'view' ? undefined : this.snap(c.ws), ready = snap?.before(), segs = new Set(), w = c.who[who] ??= {}; if (lost) { delete w.sid; delete w.at }
+@@ -356,6 +358,8 @@ export class App {
+     const run = AG[who].run({ bin: this.bins[who], cwd: c.ws, env: this.env, text, pics, heard: c.items.findLast((z) => z.k === 'me')?.x, resume: w.sid, perm, model: this.set.model, ready, before, desk: tools?.at }, {
+       quota: (l) => { this.left[who] = { at: Date.now(), l: l.map((x) => ({ ...x, p: Math.max(0, Math.round(x.p)) })) }; this.seen() },
+       sid: (s) => { w.sid = s }, model: (m) => { w.model = m; this.emit({ e: 'model', id: c.id, a: who, model: m }) },
++      // 按量计费的，记下这一段请求了几次
++      used: (n, max) => { const z = run.cur, rest = [...run.bill].reduce((s, [y, k]) => y === z ? s : s + k, 0); run.bill.set(z, n - rest); z.use = { n: n - rest, max }; this.item(c, z) },
+       block: () => { seen(); run.cur.parts.push({ x: '' }); this.item(c, run.cur) },
+       text: (d) => { const l = run.cur.parts; if (l.at(-1)?.x === undefined || l.at(-1).kind) l.push({ x: '' }); l.at(-1).x += d; this.item(c, run.cur) },
+       step: (id, s) => { if (steps.has(id)) return; seen(); const p = { ...s, on: 1, at: Date.now() }; if (s.kind === 'app') { p.app = s.x; tools?.all.then((l) => { p.x = l.find((t) => t.n === s.x)?.t ?? s.x; this.item(c, run.cur) }) } steps.set(id, { p, z: run.cur }); run.cur.parts.push(p); this.item(c, run.cur) },
+@@ -377,7 +381,7 @@ export class App {
+         this.rest(z); z.asks = []; this.item(c, z); run.closing = this.changed(c, [...segs], snap, ready, steps, run.began).then(() => this.finish(c, run, z, perm, lost, err))
+       },
+     })
+-    const stop = run.stop; Object.assign(run, { a: who, tools, steps, perm, snap, began: Date.now(), gated: new Set(), skip: new Set(), held: new Map(), mine: new Map(), nod: new Map(), stop: () => { run.stopped = true; stop() } })
++    const stop = run.stop; Object.assign(run, { a: who, tools, steps, perm, snap, began: Date.now(), bill: new Map(), gated: new Set(), skip: new Set(), held: new Map(), mine: new Map(), nod: new Map(), stop: () => { run.stopped = true; stop() } })
+     this.runs.set(c.id, run); run.cur = this.turn(c, who); this.list(c)
+   }
+   /** 每个文件夹留一份文件状态反复用；两段对话同时在一个文件夹里做时，后来的另开一份 */
+diff --git a/core/harness.js b/core/harness.js
+new file mode 100644
+index 0000000..92de86e
+--- /dev/null
++++ b/core/harness.js
+@@ -0,0 +1,103 @@
++import { spawn } from 'node:child_process'
++import { relative, resolve } from 'node:path'
++import { NC } from './desk.js'
++import { risk } from './risk.js'
++import { inside, justReads, kin } from './safe.js'
++import { cmdTitle, NOTE } from './say.js'
++import { ask, cap, lines, version } from './util.js'
++
++const near = (p, cwd) => { const r = relative(cwd, resolve(cwd, p ?? '')) || '.'; return r.startsWith('..') ? p : r }
++
++/** 一次工具调用 → 一行人能看懂的话 */
++export function toStep(name, a, cwd) {
++  switch (name) {
++    case 'shell': return { kind: 'run', x: String(a.command ?? '') }
++    case 'read': case 'read_document': case 'list': return { kind: 'read', x: near(a.path, cwd) }
++    case 'search': return { kind: 'find', x: String(a.query ?? '') }
++    case 'create': case 'edit': return { kind: 'edit', x: near(a.path, cwd) }
++    case 'undo': return { kind: 'edit', x: '恢复上一次的改动' }
++    case 'web_fetch': return { kind: 'web', x: String(a.url ?? '') }
++    case 'web_search': return { kind: 'web', x: String(a.query ?? '') }
++    case 'agent': return { kind: 'help', x: String(a.description ?? a.task ?? '') }
++    case 'todo_write': case 'read_tool_output': case 'shell_output': case 'shell_stop': return { kind: 'quiet', x: '' }
++    default: return name.startsWith('mcp__moyyi__') ? { kind: 'app', x: name.slice(12) } : { kind: 'other', x: name.replace(/^mcp__/, '').replace(/__/g, ' ') }
++  }
++}
++
++/** 改文件的参数 → 一段段加减行。收尾时会换成前后真正比出来的 */
++function toFile(name, a, cwd) {
++  if (typeof a.path !== 'string') return; const row = (c, t) => String(t ?? '').replace(/\n$/, '').split('\n').map((l) => [c, l]), h = name === 'create' ? row('+', a.text) : [...row('-', a.oldText), ...row('+', a.newText)]
++  return { p: near(a.path, cwd), ...(name === 'create' && { made: 1 }), add: h.filter((l) => l[0] === '+').length, del: h.filter((l) => l[0] === '-').length, h: h.length > 600 ? [...h.slice(0, 600), ['@', `其余 ${h.length - 600} 行未显示`]] : h }
++}
++
++function toError(m, max) {
++  const x = { setup: '尚未设置模型', auth: '的密钥无效', balance: '的账户余额不足', busy: '的模型服务繁忙' }[m.code]
++  if (m.code === 'lost') return { kind: 'lost', x: '找不到之前的对话' }
++  if (m.code === 'limit') return { kind: 'other', x: `Harness 已达到本轮上限（${max} 次请求）`, more: '发送消息即可继续，会产生新的费用。' }
++  return { kind: 'other', x: `Harness ${x ?? '未能完成'}`, more: m.code === 'setup' ? '请按 moyyi-harness 的说明设置模型和密钥。' : x ? undefined : m.detail && cap(m.detail, 1200) }
++}
++
++/**
++ * 让 moyyi 自己的内核干一轮活。用法和 runClaude 一样，里面走的是 moyyi-harness serve：一行一条 JSON 来回说。
++ * 它按量计费，一轮最多请求几次写在它自己的设置里。每次改文件、跑命令都会先问这里：该放行的替你放行，别的问你。
++ */
++export function runHarness({ bin, cwd, env, text, pics = [], resume, perm, ready, before, desk }, on) {
++  const p = spawn(bin, ['serve'], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true })
++  let err = '', error, over = false, stopped = false, sent = false, said = 0, n = 0, max = 0, used = 0; const ids = new Map(), calls = new Map(), asks = new Set()
++  const post = (o) => { if (!over) p.stdin.write(JSON.stringify(o) + '\n') }, kill = (sig) => { try { process.kill(-p.pid, sig) } catch {} }
++  const end = () => { if (over) return; on.end(stopped ? undefined : error); over = true; p.stdin.end(); setTimeout(kill, 4000, 'SIGTERM').unref(); setTimeout(kill, 8000, 'SIGKILL').unref() }
++  const id = (k) => { if (!ids.has(k)) ids.set(k, `h${++n}`); return ids.get(k) }
++  const blind = (t, l = []) => l.length ? `${t}\n\n（用户还附了 ${l.length} 张图片，你看不到图片。需要时直接告诉他。）` : t
++  const answer = (k, ok) => { if (asks.delete(k)) post({ type: 'answer', id: k, allow: ok }) }
++
++  /** 这一步要不要问你。返回 undefined 是替你放行了，不然就是卡片上的字 */
++  function toAsk(m) {
++    const d = m.detail; if (perm === 'free' || m.tool === 'shell_stop') return
++    if (m.tool === 'shell') { const x = String(d.command ?? ''), at = resolve(cwd, String(d.cwd ?? '.')); return justReads(x, at, cwd) ? undefined : { t: cmdTitle(x), code: x, risk: risk(x), may: kin(x, at, cwd) } }
++    if (typeof d.path === 'string') { const f = resolve(cwd, d.path), out = !inside(f, cwd), gone = d.after === null; return out || gone || /^\.(git|codex|agents|claude)(\/|$)/i.test(relative(cwd, f)) ? { t: out ? '请求修改工作区外的文件' : gone ? '请求删除文件' : '请求修改文件', code: `${gone ? '删除' : '修改'} ${near(d.path, cwd)}` } : undefined }
++    return { t: `请求使用 ${m.tool.replace(/^mcp__/, '').replace(/__/g, ' ')}`, note: undefined, code: cap(JSON.stringify(d, null, 1), 2000) }
++  }
++  async function asked(m) {
++    asks.add(m.id); const tool = id(m.call), run = m.tool === 'shell', edit = typeof m.detail.path === 'string'
++    if (before && (run || edit)) {
++      const no = await before({ kind: run ? 'run' : 'edit', files: edit ? [resolve(cwd, m.detail.path)] : [], command: run ? String(m.detail.command ?? '') : undefined }, tool); if (over || !asks.has(m.id)) return
++      if (no) { answer(m.id, false); return void api.say(no) }
++    }
++    const a = toAsk(m); if (!a) return answer(m.id, true); on.ask(m.id, tool, a)
++  }
++  function got(m) {
++    if (over) return
++    switch (m.type) {
++      case 'ready': max = m.limit; on.sid(m.session); on.model(m.model); break
++      case 'block': on.block(); break
++      case 'text': on.text(m.text); break
++      case 'tool': calls.set(m.id, m); on.step(id(m.id), toStep(m.name, m.args, cwd)); break
++      case 'result': { const c = calls.get(m.id), bad = m.status !== 'succeeded', f = !bad && /^(create|edit)$/.test(c?.name) && toFile(c.name, c.args, cwd); let out = m.text; if (c?.name === 'shell') try { out = JSON.parse(out).output ?? out } catch {} on.result(id(m.id), { out: cap(out, 4000), bad, files: f ? [f] : [] }); break }
++      case 'ask': asked(m); break
++      case 'unask': if (asks.delete(m.id)) on.unask(m.id); break
++      case 'usage': used = m.requests; on.used?.(m.requests, max); break
++      case 'done': // 刚好做完时又补了话，它会另起一轮，等下一个 done
++        if (m.outcome === 'completed' && m.heard < said && !stopped) break
++        error = m.outcome === 'failed' ? toError(m, max) : m.outcome === 'completed' && max && used >= max ? toError({ code: 'limit' }, max) : undefined; end()
++    }
++  }
++  lines(p.stdout, got); p.stderr.on('data', (d) => { err = (err + d).slice(-2000) }); p.stdin.on('error', () => {})
++  const fail = (more) => { if (over) return; error = { kind: 'other', x: 'Harness 未能完成', more }; end(); kill('SIGTERM') }
++  p.on('error', (e) => fail(e.message)); p.on('exit', (c) => fail(err || `程序意外退出（${c}）`))
++  Promise.resolve(ready).then(() => { if (over || stopped) return; sent = true; post({ type: 'start', workspace: cwd, permission: perm, text: blind(text, pics), note: NOTE, ...(resume && { resume }), ...(desk && { tools: NC(desk) }) }) })
++
++  const api = {
++    say: (t, l) => { if (over || stopped || !sent) return false; said++; post({ type: 'say', text: blind(t, l) }); return true },
++    answer,
++    stop: () => { if (over || stopped) return; stopped = true; if (!sent) { end(); return kill('SIGTERM') } post({ type: 'stop' }); setTimeout(() => { if (!over) { end(); kill('SIGTERM') } }, 2500).unref() },
++    kill: () => { over = true; kill('SIGTERM') },
++  }
++  return api
++}
++
++/** 装没装、哪个版本、设没设模型。不读密钥，也不联网 */
++export async function lookHarness(bin, env) {
++  if (!bin) return { found: false }
++  const [v, a] = await Promise.all([ask(bin, ['--version'], env), ask(bin, ['status'], env)]); let s = {}; try { s = JSON.parse(a) } catch {}
++  return { found: true, version: version(v), login: s.ready === true, how: 'paid', model: s.model, max: s.requests, why: s.reason }
++}
+diff --git a/core/keep.js b/core/keep.js
+index 5bb973a..0ca1479 100644
+--- a/core/keep.js
++++ b/core/keep.js
+@@ -4,7 +4,8 @@
+ import { execFile } from 'node:child_process'
+ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+ import { basename, join, relative } from 'node:path'
+-import { AG, installed, newer } from './agents.js'
++import { AG, FREE, installed, newer } from './agents.js'
++import { find } from './util.js'
+ import { trial } from './trial.js'
+ import { ask, version } from './util.js'
+ 
+@@ -12,16 +13,18 @@ import { ask, version } from './util.js'
+ const whole = (r) => /^(.*\/codex-cli)\/CodexCLI\.app\//.exec(r)?.[1] ?? /^(.*?\/node_modules\/(?:@[^/]+\/)?[^/]+)\//.exec(r)?.[1] ?? r
+ 
+ export class Keep {
+-  constructor({ dir, env, path, plugs, ags = Object.keys(AG) }) { Object.assign(this, { dir, env, path, plugs, ags, seen() {}, put() {}, no: new Set(), ac: new AbortController(), line: Promise.resolve() }); mkdirSync(dir, { recursive: true, mode: 0o700 }); this.f = join(dir, 'programs.json'); try { this.rec = JSON.parse(readFileSync(this.f, 'utf8')) } catch { this.rec = {} } }
++  constructor({ dir, env, path, plugs, ags = FREE }) { Object.assign(this, { dir, env, path, plugs, ags, seen() {}, put() {}, no: new Set(), ac: new AbortController(), line: Promise.resolve() }); mkdirSync(dir, { recursive: true, mode: 0o700 }); this.f = join(dir, 'programs.json'); try { this.rec = JSON.parse(readFileSync(this.f, 'utf8')) } catch { this.rec = {} } }
+   save() { writeFileSync(this.f + '.new', JSON.stringify(this.rec), { mode: 0o600 }); renameSync(this.f + '.new', this.f); this.seen() }
+   /** 要退出了：还在复制、检查、试跑的都停下，临时的东西清掉 */
+   quit() { this.off = true; this.ac.abort(); this.stop?.() }
+   /** 现在该用的程序。第一次先用电脑上装的那个，留一份的事放到后台：系统要把新复制的程序查一遍，得好几秒 */
+   async open() {
+-    return Object.fromEntries(await Promise.all(this.ags.map(async (a) => {
++    // 按量计费的那个不留副本，直接用电脑上装的
++    const paid = Object.keys(AG).filter((a) => AG[a].paid).map((a) => [a, find(AG[a].cmd, this.path)])
++    return Object.fromEntries(paid.concat(await Promise.all(this.ags.map(async (a) => {
+       const r = this.rec[a]; if (r) delete r.busy; if (r?.now && existsSync(r.now.bin) && AG[a].at(this.path).length) return [a, r.now.bin]
+       delete this.rec[a]; return [a, (await installed(a, this.path, this.env))?.bin] // 你卸掉了，留着的也不用
+-    })))
++    }))))
+   }
+   /** 留一份。复制过去跑不起来的（少见的装法）就不留，直接用电脑上那个 */
+   async take(a, { bin, v }) {
+diff --git a/core/say.js b/core/say.js
+index 73d1bd6..79f3646 100644
+--- a/core/say.js
++++ b/core/say.js
+@@ -1,5 +1,5 @@
+ // 两家 Agent 共用的话和判断
+-export const NAME = { claude: 'Claude Code', codex: 'Codex' }
++export const NAME = { claude: 'Claude Code', codex: 'Codex', harness: 'Harness' }
+ 
+ // 下面两条只管卡片上怎么写，问不问不靠它
+ const DELETE = /(^|[\s;&|(/\\'"`])(rm|rmdir|unlink|trash)(\s|$|['"`])|git\s+(rm|clean)\b|--?delete\b|unlinkSync|rmSync|rmdirSync|os\.(remove|unlink)|rmtree/
+@@ -24,6 +24,6 @@ const HAND = /(?:^|\n)[ \t*`]*>>>[ \t]*(交给|叫用户)([\s\S]*)$/
+ export function hand(x) {
+   const m = HAND.exec(x); if (!m) return
+   const o = { rest: x.slice(0, m.index).trimEnd() }; if (m[1] !== '交给') return o
+-  const t = /^\s*(claude(?:\s*code)?|codex)\s*[:：,，]?\s*([\s\S]*)$/i.exec(m[2]); if (t) { o.to = /^codex/i.test(t[1]) ? 'codex' : 'claude'; o.ask = t[2].replace(/[\s*`]+$/, '').slice(0, 2000) }
++  const t = /^\s*(claude(?:\s*code)?|codex|harness)\s*[:：,，]?\s*([\s\S]*)$/i.exec(m[2]); if (t) { o.to = /^(codex|harness)/i.exec(t[1])?.[0].toLowerCase() ?? 'claude'; o.ask = t[2].replace(/[\s*`]+$/, '').slice(0, 2000) }
+   return o
+ }
+diff --git "a/docs/\347\224\250\350\257\215.md" "b/docs/\347\224\250\350\257\215.md"
+index 8d91642..b182927 100644
+--- "a/docs/\347\224\250\350\257\215.md"
++++ "b/docs/\347\224\250\350\257\215.md"
+@@ -28,6 +28,9 @@
+ | 工作区内修改 | Edit in workspace |
+ | 完全权限 | Full access |
+ | 会员 | Subscription |
++| 按量计费 | Pay per use |
++| 每轮上限 | Limit per turn |
++| 8 次请求 | 8 requests |
+ | 剩余 64% | 64% left |
+ | 14:20 恢复 | Resets at 14:20 |
+ 
+diff --git a/test/fake-harness.js b/test/fake-harness.js
+new file mode 100644
+index 0000000..b9d4a65
+--- /dev/null
++++ b/test/fake-harness.js
+@@ -0,0 +1,36 @@
++// 测试用：真的 moyyi-harness 程序，模型换成 fake-model.js 里的假模型。不联网，不读密钥
++import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
++import { join } from 'node:path'
++import { find } from '../core/util.js'
++
++/** TEST_HARNESS 指定用哪个；没给就在 PATH 里找，找不到就跳过这些测试 */
++export const real = process.env.TEST_HARNESS || find('moyyi-harness', process.env.PATH)
++const host = (ws, dir, max) => `
++import { appendFileSync } from 'node:fs'
++import { plan } from ${JSON.stringify(new URL('./fake-model.js', import.meta.url).href)}
++const WS = ${JSON.stringify(ws)}, usage = { status: 'final', inputTokens: 100, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 }, origin = { provider: 'fake', model: 'fake-harness' }
++const text = (m) => m.content.filter((p) => p.type === 'text' && !p.text.startsWith('Runtime notice')).map((p) => p.text).join('\\n').split('\\nRuntime notice')[0]
++let k = 0
++async function* stream(q, signal) {
++  const bad = (kind, message) => ({ type: 'error', error: { kind, message, partialOutput: false, usage } })
++  if (signal.aborted) return yield bad('cancelled', 'aborted')
++  const us = q.messages.filter((m) => m.role === 'user' && text(m).trim() && !text(m).includes('"callId":"')), said = text(us.at(-1)), n = q.messages.slice(q.messages.lastIndexOf(us.at(-1))).flatMap((m) => m.content).filter((p) => p.type === 'tool_result').length
++  appendFileSync(${JSON.stringify(join(dir, 'seen'))}, JSON.stringify({ said, n, tools: q.tools.map((t) => t.name), system: q.system.map((p) => p.text).join('\\n') }) + '\\n')
++  if (said.includes('余额')) return yield bad('auth', 'DeepSeek account balance is unavailable')
++  if (said.includes('一直做') && !q.toolChoice) { yield* tool('list', { path: '.' }); return }
++  const p = plan(said, n, q.messages.map(text).join('\\n') + '\\n', WS, '', 'harness')
++  if (p.say) { for (let i = 0; i < p.say.length; i += 6) { yield { type: 'text_delta', index: 0, text: p.say.slice(i, i + 6) } } yield { type: 'part_completed', index: 0, part: { type: 'text', text: p.say } } }
++  if (!p.tool) return yield { type: 'completed', stopReason: 'end_turn', providerStopReason: null, usage }
++  const [t, a, v] = p.tool, rel = (f) => f.startsWith(WS + '/') ? f.slice(WS.length + 1) : f
++  yield* t === 'Bash' ? tool('shell', { command: a.command }) : t === 'Write' ? tool('create', { path: rel(a.file_path), text: a.content }) : t === 'Edit' ? tool('edit', { path: rel(a.file_path), oldText: a.old_string, newText: a.new_string }) : t === 'Mcp' ? tool('mcp__' + a, v ?? {}) : tool('read', { path: rel(a.file_path ?? 'README.md') })
++}
++async function* tool(name, args) { const id = 'call:' + process.pid + ':' + k++; yield { type: 'part_completed', index: 1, part: { type: 'tool_call', callId: id, providerCallId: id, providerItemId: null, name, rawArguments: JSON.stringify(args), argumentsSource: 'verbatim' } }; yield { type: 'completed', stopReason: 'tool_use', providerStopReason: null, usage } }
++const profile = { origin, contextWindowTokens: 200000, maxOutputTokens: 8000, parallelToolCalls: true, reasoning: 'none', promptCache: 'none', editFormat: 'search_replace' }
++export default { model: origin, limits: { maxModelRequests: ${max} }, plugins: [{ plugin: { name: 'provider-fake', apiVersion: 1, setup(h) { h.registerModelProvider({ id: 'fake', models: [profile], createClient: () => ({ stream }) }) } } }] }
++`
++/** 在 root 里放一份设置，返回程序的位置和它听到过的话 */
++export function fakeHarness(root, ws, max = 8, set = true) {
++  const dir = join(root, 'harness'), bin = join(root, 'moyyi-harness'); mkdirSync(dir, { recursive: true, mode: 0o700 }); if (set) writeFileSync(join(dir, 'host.mjs'), host(ws, dir, max))
++  writeFileSync(bin, `#!/bin/sh\nexec ${JSON.stringify(real)} "$@" --home ${JSON.stringify(dir)}\n`); chmodSync(bin, 0o755)
++  return { bin, seen: () => { try { return readFileSync(join(dir, 'seen'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)) } catch { return [] } } }
++}
+diff --git a/test/fake-model.js b/test/fake-model.js
+index b072a72..ac7c042 100644
+--- a/test/fake-model.js
++++ b/test/fake-model.js
+@@ -4,7 +4,7 @@ import { codexHome, fakeServer } from '../core/fake.js'
+ 
+ const GOOD = "export async function before(step, moyyi) { moyyi.state.n = (moyyi.state.n ?? 0) + 1 }\n", BAD = 'export async function before(step) { nope() }\n'
+ /** 按用户说的话决定下一步。n 是这一轮已经用过几次工具。 */
+-function plan(whole, n, all, ws, cfg, who) {
++export function plan(whole, n, all, ws, cfg, who) {
+   // 接力时你的话前后会带上规矩和前情，这里只看真正要做的那句
+   const relay = /<relay>/.test(whole), said = whole.replace(/<(relay|plugin)>[\s\S]*?<\/\1>/g, '').replace(/^[\s\S]*<\/earlier>/, '').trim()
+   const sh = (command, say = '') => ({ say, tool: ['Bash', { command, description: '测试' }] })
+diff --git a/test/harness.test.js b/test/harness.test.js
+new file mode 100644
+index 0000000..af4bccb
+--- /dev/null
++++ b/test/harness.test.js
+@@ -0,0 +1,57 @@
++import assert from 'node:assert/strict'
++import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
++import { join } from 'node:path'
++import { test } from 'node:test'
++import { FREE } from '../core/agents.js'
++import { title } from '../core/app.js'
++import { hand } from '../core/say.js'
++import { fakeHarness, real } from './fake-harness.js'
++import { it as base, plug, running, who } from './kit.js'
++
++/** 和 it 一样，多一个装好、启用了的 Harness */
++const it = (name, fn, { max, set, on = true } = {}) => real ? base(name, async (k) => {
++  const f = fakeHarness(k.root, k.ws, max, set), arm = async (a) => { a.bins = { ...a.bins, harness: f.bin }; await a.look(); return a }; await arm(k.app); if (on) await k.app.do({ c: 'set', paid: 'on' })
++  await fn({ ...k, ...f, arm })
++}) : test(name, { skip: '没有装 moyyi-harness' }, () => {})
++const hs = (t, o = {}) => [t, { to: 'harness', ...o }]
++
++test.describe('跟 Harness 说话', { concurrency: 4 }, () => {
++  it('改文件：过程、改动、待确认、请求次数', async ({ ws, talk, done, last, said }) => {
++    const c = await done(await talk(...hs('帮我修好首屏', { perm: 'free' }))), z = last(c); assert.equal(z.err, undefined); assert.equal(z.a, 'harness'); assert.match(said(z), /修好了/); assert.deepEqual(z.parts.filter((p) => p.kind).map((p) => p.kind), ['run', 'edit'])
++    assert.ok(existsSync(join(ws, 'hero.css'))); assert.deepEqual(z.files.map((f) => [f.p, f.made, f.add]), [['hero.css', 1, 3]]); assert.equal(c.items.at(-1).k, 'end'); assert.deepEqual(z.use, { n: 3, max: 8 }); assert.equal(c.who.harness.model, 'fake-harness')
++  })
++  it('撤销它的改动', async ({ app, ws, talk, done }) => { const c = await done(await talk(...hs('补丁：a.css=x'))); assert.ok(existsSync(join(ws, 'a.css'))); await app.do({ c: 'undo', id: c.id }); assert.ok(!existsSync(join(ws, 'a.css'))) })
++  it('工作区内修改：改文件和只读命令不问，别的命令先问', async ({ app, ws, talk, done, ask, last }) => {
++    await done(await talk(...hs('补丁：a.css=x'))); assert.equal(readFileSync(join(ws, 'a.css'), 'utf8'), 'x\n'); const r = await done(await talk(...hs('跑：cat README.md'))); assert.equal(last(r).parts.find((p) => p.kind === 'run').out.trim(), 'hi')
++    const c = await talk(...hs('删掉 old')), a = await ask(c); assert.equal(a.t, '请求删除文件'); assert.equal(a.code, 'rm -rf ./old'); assert.ok(a.risk); assert.ok(existsSync(join(ws, 'old'))); await app.do({ c: 'answer', id: c.id, ask: a.id, ok: true }); await done(c); assert.ok(!existsSync(join(ws, 'old')))
++  })
++  it('不同意就不删', async ({ app, ws, talk, done, ask, last }) => { const c = await talk(...hs('删掉 old')), a = await ask(c); await app.do({ c: 'answer', id: c.id, ask: a.id, ok: false }); await done(c); assert.ok(existsSync(join(ws, 'old'))); assert.equal(last(c).parts.find((p) => p.kind === 'run').said, 2) })
++  it('仅可查看：写不了，也跑不了命令，不问', async ({ ws, talk, done, last }) => { for (const t of ['能改吗', '跑：echo x > nope.txt']) { const c = await done(await talk(...hs(t, { perm: 'view' }))); assert.ok(!existsSync(join(ws, 'nope.txt'))); assert.equal(last(c).parts.find((p) => p.kind).bad, 1); assert.equal(last(c).parts.some((p) => p.said), false) } })
++  it('工作区外面写不了，完全权限也一样', async ({ ws, talk, done }) => { await done(await talk(...hs('写到外面', { perm: 'free' }))); assert.ok(!existsSync(ws + '-outside.txt')); await done(await talk(...hs(`跑：echo x > ${ws}-2.txt`, { perm: 'free' }))); assert.ok(!existsSync(ws + '-2.txt')) })
++  it('停下，命令也停，还能接着说', async ({ app, ws, talk, done, last, said, until }) => { const c = await talk(...hs('慢慢来，暗号是蓝鲸，', { perm: 'free' })); await until(() => running(ws)); const t = Date.now(); await app.do({ c: 'stop', id: c.id }); await done(c); assert.ok(Date.now() - t < 5000); await until(() => !running(ws)); assert.match(last(c).cut, /已停止/); await talk('刚才的暗号是什么', { id: c.id, to: 'harness' }); await done(c); assert.match(said(last(c)), /蓝鲸/) })
++  it('关掉重开，接着上次说', async ({ app, open, arm, talk, done, last, said }) => { const c = await done(await talk(...hs('记住，暗号是海豚，'))); app.quit(); const b = await arm(open()), d = b.chats.get(c.id); await talk('刚才的暗号是什么', { id: c.id, app: b, to: 'harness' }); await done(d, b); assert.match(said(last(d)), /海豚/) })
++  it('它那边的记录没了，也能接着说', async ({ root, talk, done, last, said }) => { const c = await done(await talk(...hs('记住，暗号是企鹅，'))); rmSync(join(root, 'harness/sessions'), { recursive: true }); await talk('刚才的暗号是什么', { id: c.id, to: 'harness' }); await done(c); assert.equal(last(c).err, undefined); assert.match(said(last(c)), /企鹅/) })
++  it('做的时候补一句话，它听得到', async ({ app, talk, done, ask, seen }) => { const c = await talk(...hs('删掉 old')); await ask(c); await talk('先别动', { id: c.id, to: 'harness' }); await done(c); assert.deepEqual(who(c), ['me', 'harness', 'me', 'harness']); assert.ok(seen().some((x) => x.said.includes('先别动'))); assert.equal(app.runs.size, 0) })
++  it('两段对话同时做', async ({ talk, done, last, said }) => { const l = await Promise.all([talk(...hs('你好一')), talk(...hs('你好二'))]); for (const c of new Set(l)) { await done(c); assert.equal(last(c).err, undefined); assert.match(said(last(c)), /收到/) } })
++  it('图片看不到，告诉它', async ({ talk, done, seen }) => { const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='; await done(await talk(...hs('看看这个', { att: [{ n: '截图', type: 'image/png', data }] }))); assert.match(seen()[0].said, /1 张图片，你看不到/) })
++  it('插件：动手前先问它，拦得住；也能用它的工具', async ({ app, ws, talk, done, last }) => {
++    await plug(app, '拦', "export async function before(s) { if (s.files.some((f) => f.endsWith('no.css'))) return '不许改 no.css' }\nexport const tools = { poke: { t: '戳一下', about: '戳一下', read: true, run() { return '戳到了' } } }\n")
++    const c = await done(await talk(...hs('补丁：no.css=x'))); assert.ok(!existsSync(join(ws, 'no.css'))); const p = last(c).parts.find((x) => x.kind === 'edit') ?? c.items.flatMap((z) => z.parts ?? []).find((x) => x.kind === 'edit'); assert.equal(p.said, 3)
++    await done(await talk(...hs('补丁：ok.css=x'))); assert.ok(existsSync(join(ws, 'ok.css'))); assert.ok(app.plugs.all[0].on)
++    const d = await done(await talk(...hs('工具：poke {}'))), u = last(d).parts.find((x) => x.kind === 'app'); assert.equal(u.x, '戳一下'); assert.match(u.out, /戳到了/)
++  })
++})
++
++test.describe('Harness 按量计费的规矩', { concurrency: 4 }, () => {
++  it('默认关着：指名也不用，一次请求都不发', async ({ app, talk, last, seen }) => { assert.equal(app.set.paid, 'off'); const c = await talk(...hs('你好')); assert.equal(last(c).err.x, 'Harness 未启用'); assert.deepEqual(seen(), []) }, { on: false })
++  it('不能设成新对话默认的 Agent', async ({ app }) => { await app.do({ c: 'set', to: 'harness' }); assert.equal(app.set.to, 'claude'); assert.deepEqual(FREE, ['claude', 'codex']) })
++  it('会员额度都用完了，也不会自动换成它', async ({ app, model, talk, done, last, seen }) => {
++    await app.do({ c: 'set', limit: 'swap' }); model.state.down = 'limit'; model.state.codex = 'limit'; const c = await done(await talk('你好', { to: 'claude' })); await done(c); assert.equal(last(c).err.kind, 'limit'); assert.equal(app.spare('claude'), undefined); assert.deepEqual(seen(), [])
++  })
++  it('关着时，接力里也没有它', async ({ app, talk, done, seen }) => { const c = await talk('你好', { to: 'claude', team: ['claude', 'harness'] }); await done(c); assert.equal(c.team, undefined); assert.deepEqual(seen(), []); assert.equal(app.runs.size, 0) }, { on: false })
++  it('到了每轮上限就停下来说', async ({ talk, done, last, seen }) => { const c = await done(await talk(...hs('一直做'))); assert.equal(last(c).err.x, 'Harness 已达到本轮上限（4 次请求）'); assert.equal(seen().length, 4) }, { max: 4 })
++  it('余额不足说清楚，会员那两家不受影响', async ({ app, talk, done, last }) => { const c = await done(await talk(...hs('余额'))); assert.equal(last(c).err.x, 'Harness 的账户余额不足'); assert.equal(app.out.harness, undefined); await talk('你好', { id: c.id, to: 'claude' }); await done(c); assert.equal(last(c).err, undefined) })
++  it('没设模型：看得出来，不会开始', async ({ app, talk, done, last }) => { assert.deepEqual([app.agents.harness.found, app.agents.harness.login, app.agents.harness.why], [true, false, 'missing']); const c = await done(await talk(...hs('你好'))); assert.equal(last(c).err.x, 'Harness 尚未设置模型') }, { set: false })
++  it('指了名的接力：做完交给它', async ({ talk, done, seen, until }) => { const c = await talk('接力忘了写：你先改首屏，再让 @Harness 看看', { to: 'claude', team: ['claude', 'harness'] }); await until(() => c.items.some((z) => z.a === 'harness'), 15000); await done(c); assert.deepEqual(who(c).filter((x) => x !== 'end'), ['me', 'claude', 'ho', 'harness']); assert.ok(seen()[0].said.includes('你是 Harness')) })
++  test('交接和标题认得它', () => { assert.deepEqual(hand('好了\n\n>>> 交给 Harness：看一遍'), { rest: '好了', to: 'harness', ask: '看一遍' }); assert.equal(hand('x\n>>> 交给 Codex：a').to, 'codex'); assert.equal(hand('x\n>>> 交给 Claude Code：a').to, 'claude'); assert.equal(title('@Harness 改一下首屏'), '改一下首屏') })
++})
+diff --git a/test/ui.mjs b/test/ui.mjs
+index db9efda..fcb20a1 100644
+--- a/test/ui.mjs
++++ b/test/ui.mjs
+@@ -4,14 +4,15 @@ import { createRequire } from 'node:module'; import fs from 'node:fs'; import pa
+ const [engine = 'webkit', only] = process.argv.slice(2), pw = createRequire(process.env.PW)('playwright-core')
+ const R = path.dirname(import.meta.dirname), OUT = process.env.OUT; fs.mkdirSync(OUT, { recursive: true })
+ const { App } = await import(R + '/core/app.js'), { Store } = await import(R + '/core/store.js'), { cleanEnv, find } = await import(R + '/core/util.js'), { Plugs } = await import(R + '/core/plug.js'), { codexHome, fakeModel } = await import(R + '/test/fake-model.js')
++const { fakeHarness, real } = await import(R + '/test/fake-harness.js') // 没有 TEST_HARNESS 时跳过 Harness 的场景
+ const PATH = process.env.PATH + ':/opt/homebrew/bin:' + os.homedir() + '/.local/bin', bins = await (await import('../core/agents.js')).locate(PATH, process.env)
+ const browser = await pw[engine].launch({ executablePath: process.env.EXE }); const res = []
+-async function scene(name, fn, { w = 1240, h = 800, scheme = 'dark', ws: many = 1, noBin = false, fake = true, both = false, oops } = {}) {
++async function scene(name, fn, { w = 1240, h = 800, scheme = 'dark', ws: many = 1, noBin = false, fake = true, both = false, own = false, oops } = {}) {
+   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'moyyi-ui-'))), ws = path.join(root, '个人网站'); fs.mkdirSync(ws + '/old', { recursive: true }); fs.writeFileSync(ws + '/old/a.txt', 'a'); fs.writeFileSync(ws + '/README.md', 'hi\n')
+   const model = await fakeModel(ws), posted = [], errs = []; let app; const ctx = await browser.newContext({ viewport: { width: w, height: h }, colorScheme: process.env.FLIP ? { dark: 'light', light: 'dark' }[scheme] : scheme, deviceScaleFactor: 1 }); const page = await ctx.newPage(); page.setDefaultTimeout(9000)
+   page.on('pageerror', (e) => errs.push(e.message)); page.on('console', (m) => m.type() === 'error' && errs.push(m.text()))
+   const env = cleanEnv(PATH, { CLAUDE_CONFIG_DIR: path.join(root, 'cfg'), CODEX_HOME: path.join(root, 'codex'), ANTHROPIC_BASE_URL: model.url, ...(fake ? { CLAUDE_CODE_OAUTH_TOKEN: 'fake' } : {}), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' })
+-  codexHome(path.join(root, 'codex'), model.url); const boot = () => { app = new App({ store: new Store(path.join(root, 'data')), bins: noBin ? {} : bins, env, plugs: new Plugs(path.join(root, 'data/plugins'), R + '/plugins'), emit: (m) => page.evaluate((x) => window.moyyi(x), m).catch(() => {}) }); if (both) app.look = async function () { this.agents = { claude: { found: true, version: '2.1.345', login: true, how: 'claude.ai' }, codex: { found: true, version: '0.180.0', login: true, how: 'member' } }; this.seen() } }; boot() // both：两家都当作登录好了
++  codexHome(path.join(root, 'codex'), model.url); const boot = () => { app = new App({ store: new Store(path.join(root, 'data')), bins: noBin ? {} : own ? { ...bins, harness: fakeHarness(root, ws).bin } : bins, env, plugs: new Plugs(path.join(root, 'data/plugins'), R + '/plugins'), emit: (m) => page.evaluate((x) => window.moyyi(x), m).catch(() => {}) }); if (both) app.look = async function () { this.agents = { claude: { found: true, version: '2.1.345', login: true, how: 'claude.ai' }, codex: { found: true, version: '0.180.0', login: true, how: 'member' } }; this.seen() } }; boot() // both：两家都当作登录好了
+   if (many) app.folder(ws)
+   await page.exposeFunction('moyyiSend', (s) => { const m = JSON.parse(s); posted.push(m); if (['pick', 'login', 'link', 'drag', 'zoom', 'copy', 'show'].includes(m.c)) return; if (m.c === 'paths') return page.evaluate((x) => window.moyyi(x), { e: 'paths', list: m.names.map((n) => ({ n, path: ws + '/' + n })) }); return app.do(m) })
+   const shot = async (n = '') => { await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== 'running' || a.effect.getTiming().iterations === Infinity)); await page.screenshot({ path: `${OUT}/${name}${n}.png` }) }, say = async (t) => { await page.fill('#sa', t); await page.keyboard.press('Enter') }, see = (t) => page.getByText(t).first().waitFor(), over = () => page.evaluate(() => document.documentElement.scrollWidth - innerWidth)
+@@ -181,4 +182,13 @@ it('76-todo', async ({ page, shot, say, see, app, ws, ok }) => {
+   await page.getByRole('button', { name: '新对话', exact: true }).click(); await page.getByLabel('选择 Agent', { exact: true }).click(); await page.getByLabel('Codex，加入接力').click(); await reads(page, 'ClaudeCode→Codex'); await shot('-order'); await page.getByLabel('Claude Code，第 1 个，移出接力').click(); await reads(page, 'Codex'); await page.keyboard.press('Escape')
+   await page.evaluate(() => window.moyyi({ e: 'find' })); await page.keyboard.type('副本'); await see('设置：数据'); await shot('-go'); await page.keyboard.press('Enter'); await page.locator('.se, .fd').first().waitFor()
+ }, { scheme: 'light', both: 1 })
++if (real) {
++  it('77-paid', async ({ page, shot, say, see, ws, app, ok }) => {
++    await page.waitForFunction(() => S.agents.harness?.found); await who(page).click(); await page.locator('.po .mi', { hasText: 'Codex' }).waitFor(); ok(await page.locator('.po', { hasText: 'Harness' }).count() === 0, '没启用时选不到'); await page.keyboard.press('Escape'); await page.fill('#sa', '@Harness 你好'); await reads(page, 'ClaudeCode'); await page.fill('#sa', '')
++    await page.getByRole('button', { name: '设置' }).click(); await page.locator('.se nav .nv', { hasText: 'Agent' }).click(); await see('已设置，按量计费'); await page.getByRole('switch', { name: '启用 Harness' }).scrollIntoViewIfNeeded(); await shot('-off'); await page.getByRole('switch', { name: '启用 Harness' }).click(); await page.locator('[role=switch][aria-label="启用 Harness"][aria-checked=true]').waitFor(); await shot('-on')
++    await page.getByRole('button', { name: '新对话', exact: true }).click(); await who(page).click(); await page.locator('.po .mi', { hasText: 'Harness' }).waitFor(); await shot('-pick'); await page.locator('.po .mi', { hasText: 'Harness' }).click(); await reads(page, 'Harness'); await say('删掉 old'); await see('请求删除文件'); await shot('-ask'); ok(fs.existsSync(ws + '/old'), '没点头不能删')
++    await page.getByRole('button', { name: '允许一次' }).click(); await see('处理完了。'); await see('2 次请求'); ok(!fs.existsSync(ws + '/old'), '允许后要删'); await shot('-done'); await page.getByRole('button', { name: '新对话', exact: true }).click(); await reads(page, 'ClaudeCode'); ok(app.set.to === 'claude', '默认的还是会员那家')
++  }, { own: 1 })
++  it('78-paid-narrow', async ({ page, shot, see, app }) => { await app.do({ c: 'set', paid: 'on' }); await page.waitForFunction(() => S.set.paid === 'on'); await page.fill('#sa', '@Harness 帮我修好首屏'); await reads(page, 'Harness'); await shot('-typing'); await page.keyboard.press('Enter'); await see('请求运行命令').catch(() => {}); await page.waitForFunction(() => document.querySelector('.d-harness') && !document.querySelector('.lv')); await shot() }, { own: 1, w: 500, h: 760, scheme: 'light' })
++}
+ const q = [...jobs]; await Promise.all(Array.from({ length: 5 }, async () => { while (q.length) await q.shift()() })); await browser.close(); console.log(res.sort().join('\n')); console.log(`${res.length} 个场景，${Math.round(performance.now() / 1000)} 秒`)
+diff --git a/ui/app.css b/ui/app.css
+index 0a76ecc..7ea908c 100644
+--- a/ui/app.css
++++ b/ui/app.css
+@@ -4,7 +4,7 @@ html,body,#app{height:100%}body{margin:0;overflow:hidden;overscroll-behavior:non
+ .lt{color-scheme:light;--bg:#fff;--sd:#eff1f5;--up:#f1f1f4;--pop:#fff;--tx:#0f1115;--md:#54575f;--sf:#686b74;--ln:rgba(20,22,30,.09);--ed:rgba(20,22,30,.16);--hv:rgba(20,22,30,.045);--sl:rgba(20,22,30,.08);--pr:#1d1d1f;--pt:#fff;--wt:#8a5200;--wb:rgba(214,140,20,.09);--ok:#157a43;--ad:#126b3a;--ab:rgba(30,160,85,.11);--rd:#b3261e;--rb:rgba(215,50,40,.09);--sh:0 18px 48px rgba(24,28,44,.18);--fc:#0a66d6;--c1:#d9622f;--c2:#1f6fe0;--c3:#565b66;--c4:#0f8a70;--c5:#5a50e0;--c6:#a67c00;--c7:#8a46cf;--card:#fff;--lift:rgba(255,255,255,.85);--ls:0 0 0 1px rgba(24,32,56,.09),0 1px 2px rgba(24,32,56,.06);--g1:#48b0fb;--g2:#5a63f2;--gw:#fff;--rf:#cf3329}
+ .ap *{box-sizing:border-box}:where(.ap button,.ap textarea,.ap input){font:inherit;color:inherit;border:0;background:none;padding:0;margin:0;outline:0}.ap button{cursor:pointer}.ap button:focus-visible{outline:2px solid var(--fc);outline-offset:2px}
+ .ap svg{flex:none;display:block;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+-.d{display:inline-block;flex:none;width:9px;height:9px;border-radius:50%;background:var(--c,var(--c3))}.d-claude{--c:var(--c1)}.d-codex{--c:var(--c2)}.d-grok{--c:var(--c3)}.d-cursor{--c:var(--c4)}.d-deepseek{--c:var(--c5)}.d-hermes{--c:var(--c6)}.d-gemini{--c:var(--c7)}
++.d{display:inline-block;flex:none;width:9px;height:9px;border-radius:50%;background:var(--c,var(--c3))}.d-claude{--c:var(--c1)}.d-codex{--c:var(--c2)}.d-harness{--c:var(--c5)}.d-grok{--c:var(--c3)}.d-cursor{--c:var(--c4)}.d-deepseek{--c:var(--c5)}.d-hermes{--c:var(--c6)}.d-gemini{--c:var(--c7)}
+ .ib{flex:none;width:32px;height:32px;display:grid;place-items:center;border-radius:8px;color:var(--sf)}.ib:hover{background:var(--hv);color:var(--tx)}
+ .sp{display:block;flex:none;width:13px;height:13px;border-radius:50%;border:1.8px solid var(--ed);border-top-color:var(--tx);animation:rt .9s linear infinite}@keyframes rt{to{transform:rotate(360deg)}}
+ 
+diff --git a/ui/app.js b/ui/app.js
+index d72cd48..f519cdc 100644
+--- a/ui/app.js
++++ b/ui/app.js
+@@ -2,7 +2,7 @@
+ /* 跟外面说话：窗口里走 WebKit，测试时走 window.moyyiSend */
+ const post = (m) => (window.webkit?.messageHandlers?.moyyi ? window.webkit.messageHandlers.moyyi.postMessage(JSON.stringify(m)) : window.moyyiSend?.(JSON.stringify(m)))
+ 
+-const S = { all: false, set: { ws: [], perm: 'work', to: 'claude', model: '', look: 'auto', size: 'm', send: 'enter', limit: 'ask', tell: {} }, chats: new Map(), items: new Map(), model: new Map(), agents: {}, plugs: [], goods: [], tips: [], pin: {}, v: 'new', cur: null, ws: null, draft: {}, att: {}, pics: new Map(), name: null, sure: false, over: false, menu: null, side: true, file: false, span: 'job', fold: {}, more: {}, ex: {}, new: new Set(), no: null, find: null, big: null, W: innerWidth, miss: [], shut: [], at: {}, edit: null, dlg: null, perm: null, notes: {}, note: null, hit: null, tab: 'diff', pl: null, pg: null, row: null, oops: null, held: {} }
++const S = { all: false, set: { ws: [], perm: 'work', to: 'claude', model: '', look: 'auto', size: 'm', send: 'enter', limit: 'ask', paid: 'off', tell: {} }, chats: new Map(), items: new Map(), model: new Map(), agents: {}, plugs: [], goods: [], tips: [], pin: {}, v: 'new', cur: null, ws: null, draft: {}, att: {}, pics: new Map(), name: null, sure: false, over: false, menu: null, side: true, file: false, span: 'job', fold: {}, more: {}, ex: {}, new: new Set(), no: null, find: null, big: null, W: innerWidth, miss: [], shut: [], at: {}, edit: null, dlg: null, perm: null, notes: {}, note: null, hit: null, tab: 'diff', pl: null, pg: null, row: null, oops: null, held: {} }
+ const PERM = [['view', '仅可查看', '只读取，不修改文件'], ['work', '工作区内修改', '超出工作区或删除文件前会询问'], ['free', '完全权限', '不再询问，直接执行']]
+ const MODEL = [['', '默认'], ['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku']]
+ const LOOK = [['auto', '跟随系统'], ['dark', '深色'], ['light', '浅色']]
+@@ -26,12 +26,14 @@ const key = () => S.v === 'talk' ? S.cur : 'new'
+ const atts = () => S.att[key()] ?? []
+ /** 这句话归谁做，排在前面的先来。看话里点的名；没点就看你选的，或者接着上次的接力 */
+ function crew(c = chat()) {
+-  const said = called(S.draft[key()] ?? '')
++  const said = called(S.draft[key()] ?? '').filter(open1)
+   if (c?.run) return [...new Set([c.a, ...c.team ?? [], ...said])]
+-  if (S.pin[key()]) return S.pin[key()]
++  if (S.pin[key()]?.every(open1)) return S.pin[key()]
+   if (said.length > 1) return said
+-  return c?.team ? [...new Set([...said, ...c.team])] : [said[0] ?? c?.to ?? S.set.to]
++  return c?.team?.every(open1) ? [...new Set([...said, ...c.team])] : [said[0] ?? (open1(c?.to) ? c?.to : undefined) ?? S.set.to]
+ }
++/** 按量计费的要先在设置里启用，才会出现在能选的里面 */
++const open1 = (a) => !PAID.includes(a) || S.set.paid === 'on', able = () => Object.keys(WHO).filter(open1)
+ /** 交接那一行是说给 moyyi 听的，边写边藏起来 */
+ const quiet = (x) => x.replace(/(?:^|\n)[ \t*`]*(?:>>>[ \t]*(?:交给|叫用户|$)[\s\S]*|>{1,2})$/, '')
+ const link = (url) => post({ c: 'link', url }), MD = new WeakMap()
+@@ -102,7 +104,7 @@ function item(c, z) {
+   }
+   if (z.k === 'ho') return pass(z)
+   const said = mainText(z), steps = z.parts.filter((p) => p !== said && p.kind !== 'quiet' && (p.kind || p.x.trim())), on = z.parts.findLast((p) => p.on && p.kind !== 'quiet'), op = !!S.ex[z.id], sum = summary(z), t = said && told(said, !!z.live), card = holds(c, z)
+-  return h('article', { key: z.id, class: 'ag' }, h('div', { class: 'wh' }, h('i', { class: 'd d-' + (z.a ?? 'claude') }), WHO[z.a ?? 'claude'], z.live || z.ms < 1000 ? null : h('small', null, time(z.ms)), t?.c),
++  return h('article', { key: z.id, class: 'ag' }, h('div', { class: 'wh' }, h('i', { class: 'd d-' + (z.a ?? 'claude') }), WHO[z.a ?? 'claude'], z.live || z.ms < 1000 ? null : h('small', null, time(z.ms)), z.use ? h('small', { title: `按量计费，每轮最多 ${z.use.max} 次` }, `${z.use.n} 次请求`) : null, t?.c),
+     t?.v,
+     z.live && !z.asks.length ? h('div', { class: 'lv' }, h('i', { class: 'sp' }), h('span', null, on ? doing(on) : said ? '正在思考下一步' : '正在思考'), h('small', { 'data-t': z.since - z.ms }, time(z.ms + Date.now() - z.since))) : null,
+     z.part ? h('div', { class: 'ps2' }, '文件夹过大，无法列出由命令修改的文件。') : null,
+@@ -133,29 +135,29 @@ function step(z, p, i) {
+ /** 能不能马上用：装好了、登录了、走会员 */
+ const ready = (a) => { const g = S.agents[a]; return !!g?.found && g.login !== false && g.how !== 'key' }
+ /** 额度用完时，还有谁能接着做 */
+-const spare = (a) => Object.keys(WHO).find((x) => x !== a && ready(x) && !(S.agents[x].out > Date.now() / 1000))
++const spare = (a) => FREE.find((x) => x !== a && ready(x) && !(S.agents[x].out > Date.now() / 1000))
+ /** 插件弹的提醒，点一下就收起来 */
+ const tips = () => S.tips.length ? h('div', { key: 'tp', class: 'tp', role: 'status' }, S.tips.slice(-3).map((x) => h('button', { key: 't' + x.n, title: '点击关闭', onclick: () => { S.tips = S.tips.filter((y) => y !== x); draw() } }, h('b', null, x.x), h('small', null, x.t)))) : null
+ const plugOf = (c) => c?.plug && S.plugs.find((p) => p.id === c.plug)
+ 
+ /** 额度还剩多少，做事时顺带收到的。过了三小时，或者那一段已经过去，就不算数了 */
+ const left = (a) => { const q = S.agents[a]?.left, l = q && Date.now() - q.at < 108e5 ? q.l.filter((x) => !(x.at * 1000 < Date.now())) : []; return l.length ? l : undefined }
+-const state = (a) => { const g = S.agents[a]; return !g ? '' : !g.found ? '未安装' : g.how === 'key' ? '按量计费，不可用' : g.login === false ? '未登录' : g.out > Date.now() / 1000 ? `${clock(g.out)} 恢复` : left(a) ? `剩余 ${Math.min(...left(a).map((x) => x.p))}%` : '会员' }
++const state = (a) => { const g = S.agents[a]; return !g ? '' : !g.found ? '未安装' : g.how === 'paid' ? g.login ? '按量计费' : '尚未设置模型' : g.how === 'key' ? '按量计费，不可用' : g.login === false ? '未登录' : g.out > Date.now() / 1000 ? `${clock(g.out)} 恢复` : left(a) ? `剩余 ${Math.min(...left(a).map((x) => x.p))}%` : '会员' }
+ /** 选谁来做。Claude Code 还能选模型；点两个名字接力是在话里说的 */
+ function whoMenu(c, list) {
+-  const at = S.menu === 'at', on = at || (S.menu === 'who' && !c?.run), one = list.length === 1, a = list[0], mod = a === 'claude' && S.set.model ? MODEL.find((m) => m[0] === S.set.model)?.[1] : nice(S.model.get(c?.id)?.[a]), all = Object.keys(WHO)
++  const at = S.menu === 'at', on = at || (S.menu === 'who' && !c?.run), one = list.length === 1, a = list[0], mod = a === 'claude' && S.set.model ? MODEL.find((m) => m[0] === S.set.model)?.[1] : nice(S.model.get(c?.id)?.[a]), all = able()
+   return h('div', { class: 'pw' }, h('button', { type: 'button', class: 'ob', 'aria-expanded': String(on), 'aria-label': '选择 Agent', disabled: !!c?.run, title: c?.run ? '本轮结束后可更改' : one ? undefined : '按此顺序接力', onclick: () => { S.menu = on ? null : 'who'; draw() } }, list.map((x, i) => [i ? h('span', { class: 'ar', 'aria-hidden': 'true' }, '→') : null, h('i', { class: 'd d-' + x }), h('span', null, WHO[x])]), one && mod ? h('small', { class: 'md2' }, mod) : null, h('i', { class: 'ch' }, ic('down', 14))),
+     on ? h('div', { class: 'po' }, (at ? names(list) : all).map((x) => at ? h('button', { type: 'button', class: 'mi', onclick: () => mention(x) }, h('i', { class: 'd d-' + x }), h('span', null, WHO[x]), h('small', null, state(x))) : whoRow(x, list, c)), at ? null : h('p', { class: 'po0' }, one ? '点 + 可以安排接力' : '按数字顺序接力'),
+       !at && one && a === 'claude' ? h('div', { class: 'mr', role: 'group', 'aria-label': '模型' }, MODEL.map(([k, t]) => h('button', { type: 'button', class: 'mc' + (k === S.set.model ? ' on' : ''), 'aria-pressed': String(k === S.set.model), onclick: () => { S.menu = null; post({ c: 'set', model: k }); draw() } }, t))) : null) : null)
+ }
+ /** 一行一个：点名字就只用它，点右边的圈排接力的顺序 */
+ function whoRow(x, list, c) {
+-  const i = list.indexOf(x), one = list.length === 1, l = left(x), p = l && Math.min(...l.map((y) => y.p)), low = l?.find((y) => y.p === p), set = (n) => { S.pin[key()] = n; if (!c) { S.set.to = n[0]; post({ c: 'set', to: n[0] }) } draw() }
++  const i = list.indexOf(x), one = list.length === 1, l = left(x), p = l && Math.min(...l.map((y) => y.p)), low = l?.find((y) => y.p === p), set = (n) => { S.pin[key()] = n; if (!c && FREE.includes(n[0])) { S.set.to = n[0]; post({ c: 'set', to: n[0] }) } draw() }
+   return h('div', { key: x, class: 'mi2' + (i >= 0 ? ' on' : '') }, h('button', { type: 'button', class: 'mi', onclick: () => pick(x, c) }, h('i', { class: 'd d-' + x }), h('span', null, WHO[x], l ? h('span', { class: 'qt' + (p < 20 ? ' lo' : '') }, h('u', { 'aria-hidden': 'true' }, h('i', { style: `width:${Math.min(100, p)}%` })), `剩余 ${p}%${p < 20 ? `，${clock(low.at)} 恢复` : ''}`) : h('small', null, state(x)))),
+     h('button', { type: 'button', class: 'od' + (i < 0 ? ' n' : ''), disabled: one && i === 0, 'aria-label': i < 0 ? `${WHO[x]}，加入接力` : one ? `使用 ${WHO[x]}` : `${WHO[x]}，第 ${i + 1} 个，移出接力`, title: i < 0 ? '加入接力' : one ? undefined : '移出接力', onclick: () => set(i < 0 ? [...list, x] : list.filter((y) => y !== x)) }, i < 0 ? ic('plus', 12) : one ? ic('check', 12) : i + 1))
+ }
+-const names = (list) => Object.keys(WHO).sort((x, y) => (x === list[0]) - (y === list[0]))
+-function pick(a, c) { S.pin[key()] = [a]; if (!c) { S.set.to = a; post({ c: 'set', to: a }) } S.menu = a === 'claude' ? 'who' : null; draw(); if (a !== 'claude') focus() }
++const names = (list) => able().sort((x, y) => (x === list[0]) - (y === list[0]))
++function pick(a, c) { S.pin[key()] = [a]; if (!c && FREE.includes(a)) { S.set.to = a; post({ c: 'set', to: a }) } S.menu = a === 'claude' ? 'who' : null; draw(); if (a !== 'claude') focus() }
+ function mention(a) { S.draft[key()] = (S.draft[key()] ?? '').replace(/@$/, '') + `@${WHO[a]} `; S.menu = null; draw(); focus() }
+ 
+ /** 正在做的时候不能换：显示的一定是这一轮真正在用的 */
+@@ -186,7 +188,7 @@ const jobs = () => [...new Set((S.items.get(chat()?.id) ?? []).filter((z) => sti
+ const files = (job) => { const out = new Map(); for (const z of S.items.get(chat()?.id) ?? []) if (!job || z.job === job) for (const f of still(z)) { const o = out.get(f.p); if (o) { o.add += f.add; o.del += f.del; o.gone = f.gone; o.by = o.by && f.by; o.bin = f.bin; o.h = [...o.h, ['@', ''], ...f.h] } else out.set(f.p, { ...f }) } return [...out.values()].reverse() }
+ 
+ /** 还不能用的 Agent，在新对话页说一句 */
+-function agentRow(a) { const g = S.agents[a]; return h('div', { class: 'rw' }, h('div', { class: 'a' }, h('b', null, h('i', { class: 'd d-' + a }), WHO[a]), h('p', null, !g.found ? '未安装，安装后请重新打开 moyyi' : g.login === false ? '未登录' : '当前为按量计费的密钥，不可用')), g.found ? h('button', { class: 'bt', onclick: () => post({ c: 'login', a }) }, '登录') : null) }
++function agentRow(a) { const g = S.agents[a]; return h('div', { class: 'rw' }, h('div', { class: 'a' }, h('b', null, h('i', { class: 'd d-' + a }), WHO[a]), h('p', null, !g.found ? '未安装，安装后请重新打开 moyyi' : g.how === 'paid' ? '尚未设置模型' : g.login === false ? '未登录' : '当前为按量计费的密钥，不可用')), g.found && g.how !== 'paid' ? h('button', { class: 'bt', onclick: () => post({ c: 'login', a }) }, '登录') : null) }
+ /** 新版和插件合不来，去把插件改好 */
+ function mend(a) { const g = S.agents[a], u = g.up, p = u.bad[0], q = S.plugs.find((x) => x.id === p.id); post({ c: 'plug', do: 'fix', p: p.id, why: `${WHO[a]} 出了新版 ${u.v}，试的时候${p.why}。现在的 ${g.version} 里是好的，改完两个版本都要能用` }); if (q?.chat) open(q.chat) }
+ 
+diff --git a/ui/names.js b/ui/names.js
+index 1568cb4..4d48c62 100644
+--- a/ui/names.js
++++ b/ui/names.js
+@@ -1,5 +1,7 @@
+ 'use strict'
+-const WHO = { claude: 'Claude Code', codex: 'Codex' }
++const WHO = { claude: 'Claude Code', codex: 'Codex', harness: 'Harness' }
++/** 按量计费的。只有选了它，或者写了 @Harness 才会用 */
++const PAID = ['harness'], FREE = Object.keys(WHO).filter((a) => !PAID.includes(a))
+ /** 话里叫了谁来做事，按先后排。光是提到名字不算，比如“把 README 里的 Codex 改成大写” */
+ function called(t) {
+   const verb = '来|先|再|去|你|帮|接着|继续|负责|检查|复查|核对|看|修|做|查|审|写|改|测', out = []
+@@ -7,5 +9,6 @@ function called(t) {
+     const m = new RegExp(`(?:@|让|叫|请|给|由|找|换|麻烦)\\s*${n}(?![\\w-])|(?<![\\w-])${n}\\s*(?:${verb})(?!的|过|成|为|到)|(?:^|[。！？!?；;\\n])\\s*${n}\\s*[，,：:]`, 'i').exec(t)
+     if (m) out.push([a, m.index])
+   }
++  const at = /@harness(?![\w-])/i.exec(t); if (at) out.push(['harness', at.index])
+   return out.sort((x, y) => x[1] - y[1]).map(([a]) => a)
+ }
+diff --git a/ui/plugs.js b/ui/plugs.js
+index f06e716..39c2952 100644
+--- a/ui/plugs.js
++++ b/ui/plugs.js
+@@ -65,7 +65,7 @@ function dialog() {
+   return box('添加插件', () => { const t = (S.want ?? '').trim(); if (!t) return focus('pi'); S.want = ''; S.dlg = null; post({ c: 'plug', do: 'make', t, to: by }); draw() }, h('p', null, '描述需要的功能，Agent 会编写插件并自动测试，由你决定是否启用。'),
+     h('label', { class: 'vh', for: 'pi' }, '需要的功能'), h('textarea', { id: 'pi', rows: 2, maxlength: 400, value: S.want ?? '', placeholder: '例如：推送代码之前先向我确认', oninput: (e) => { S.want = e.target.value; draw() }, onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!e.isComposing && e.keyCode !== 229) e.target.form.requestSubmit() } } }),
+     h('div', { class: 'xe' }, EX.map(([x, k]) => h('button', { type: 'button', onclick: () => { S.want = x; draw(); focus('pi') } }, glyph({ hooks: [k], pg: k === 'page' }, 16), h('span', null, x)))),
+-    h('div', { class: 'xb' }, h('span', null, '编写者'), h('div', { class: 'sg', role: 'group', 'aria-label': '编写者' }, Object.keys(WHO).map((a) => h('button', { type: 'button', class: 'mc' + (a === by ? ' on' : ''), 'aria-pressed': String(a === by), disabled: !ready(a) && a !== by, onclick: () => { S.by = a; draw() } }, WHO[a])))),
++    h('div', { class: 'xb' }, h('span', null, '编写者'), h('div', { class: 'sg', role: 'group', 'aria-label': '编写者' }, FREE.map((a) => h('button', { type: 'button', class: 'mc' + (a === by ? ' on' : ''), 'aria-pressed': String(a === by), disabled: !ready(a) && a !== by, onclick: () => { S.by = a; draw() } }, WHO[a])))),
+     h('p', { class: 'xk' }, ic('info', 16), h('span', null, '插件独立运行，只能写入自己的文件夹，默认不能访问网络。')), h('button', { class: 'bt pr', disabled: !t }, '开始编写'))
+ }
+ 
+diff --git a/ui/set.js b/ui/set.js
+index 8b86c03..a46c595 100644
+--- a/ui/set.js
++++ b/ui/set.js
+@@ -22,6 +22,7 @@ function agentCard(a) {
+   const g = S.agents[a], bt = (t, f, pr) => h('button', { type: 'button', class: 'bt' + (pr ? ' pr' : ''), onclick: f }, t), login = (t, pr) => bt(t, () => post({ c: 'login', a }), pr), n = g?.n ? ` ${g.n} 个插件的` : '', u = g?.up, turn = (to) => () => post({ c: 'turn', a, to })
+   const head = (x, ...b) => h('div', { class: 'ah' }, h('i', { class: 'd d-' + a }), h('span', null, x), b), card = (...k) => [h('h2', null, WHO[a]), h('div', { class: 'gc' }, k)]
+   if (!g) return card(head('正在检测')); if (!g.found) return card(head('未安装，安装后请重新打开 moyyi'))
++  if (g.how === 'paid') return card(head(g.login ? '已设置，按量计费' : '尚未设置模型，请按 moyyi-harness 的说明设置'), g.login ? [line('启用', '使用 API 密钥，会产生费用。仅在选择它或输入 @Harness 时使用', flip('启用 Harness', S.set.paid === 'on', (v) => pickSet('paid', v ? 'on' : 'off'))), line('模型', null, h('span', { class: 'sz' }, g.model ?? '未知')), line('每轮上限', '达到后停止，由你决定是否继续', h('span', { class: 'sz' }, `${g.max} 次请求`))] : null)
+   if (g.how === 'key' || g.login === false) return card(head(g.login === false ? '未登录' : '当前为按量计费的密钥，不可用', login('登录', 1)), line(`版本 ${g.version ?? '未知'}`))
+   const v = g.busy ? [`发现新版本 ${g.busy}，正在进行${n}兼容测试，不影响使用`]
+     : u?.bad ? [`新版本 ${u.v} 与插件“${u.bad.map((b) => b.t).join('”“')}”不兼容：${u.bad[0].why}`, bt('修复插件', () => mend(a))] : u?.why ? [`新版本 ${u.v} 暂不兼容：${u.why}`]
+@@ -35,7 +36,7 @@ const PAGES = {
+     h('h2', null, '显示'), h('div', { class: 'gc' }, line('文字大小', '用于对话内容', seg('文字大小', [['s', '小'], ['m', '标准'], ['l', '大']], S.set.size ?? 'm', (k) => pickSet('size', k)))),
+     h('h2', null, '新对话'), h('p', null, '新对话的默认设置，之后可以在对话中单独更改。'), radio('权限', PERM, S.set.perm, (k) => pickSet('perm', k)),
+     h('h2', null, '输入'), h('div', { class: 'gc' }, line('发送消息', S.set.send === 'cmd' ? '按回车换行' : '按 Shift 加回车换行', seg('发送消息', [['enter', '回车'], ['cmd', '⌘ 回车']], S.set.send ?? 'enter', (k) => pickSet('send', k))))],
+-  agent: () => [Object.keys(WHO).map(agentCard), h('h2', null, '额度用完时'), radio('额度用完时', LIMIT, S.set.limit ?? 'ask', (k) => pickSet('limit', k)), h('p', { class: 'fo0' }, '只使用会员额度，不使用按量计费的密钥。新版本通过插件兼容测试后才能更新。')],
++  agent: () => [[...FREE, ...PAID.filter((a) => S.agents[a]?.found)].map(agentCard), h('h2', null, '额度用完时'), radio('额度用完时', LIMIT, S.set.limit ?? 'ask', (k) => pickSet('limit', k)), h('p', { class: 'fo0' }, 'Claude Code 和 Codex 只使用会员额度，用完后不会改用按量计费的 Agent。新版本通过插件兼容测试后才能更新。')],
+   bell: () => { const T = S.set.tell ?? {}, sw = (k, t, x) => line(t, x, flip(t, T[k], (v) => { S.set.tell = { ...T, [k]: v }; post({ c: 'set', tell: { [k]: v } }); draw() })), n = S.notif
+     return [h('h2', null, '通知'), h('p', null, 'moyyi 不在前台时显示。'), h('div', { class: 'gc' }, sw('need', '需要处理', '请求批准、等待确认或已回复'), sw('bad', '运行失败', '出错或额度用完'), sw('plug', '插件提醒', '由已启用的插件发出'), sw('sound', '声音')), h('h2', null, 'Dock'), h('div', { class: 'gc' }, sw('dock', '角标', '显示待处理的数量')),
+       h('h2', null, '系统权限'), h('div', { class: 'gc' }, line('macOS 通知', { on: '已允许', off: '未允许，请在系统设置中打开', ask: '尚未请求' }[n] ?? '正在检测', n === 'ask' ? h('button', { class: 'bt pr', onclick: () => post({ c: 'notif', do: 'ask' }) }, '允许通知') : h('button', { class: 'bt', onclick: () => post({ c: 'notif', do: 'open' }) }, '打开系统设置')))] },
