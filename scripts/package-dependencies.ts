@@ -106,7 +106,7 @@ export function assertInstalledDependencyGraph(packageRoot: string, lock: Lock) 
         targetEntry.version,
         `Installed edge differs: ${expected} -> ${name}`,
       );
-      edges.add(`${expected || "moyyi"} -> ${name}@${actualVersion} (${spec})`);
+      edges.add(`${expected || "moyyi-harness"} -> ${name}@${actualVersion} (${spec})`);
       walk(target, installed);
     }
   };

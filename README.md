@@ -7,7 +7,8 @@ moyyi 原来自己写的核心，单独放在这里，作为 moyyi 窗口里的�
 ## 现在的状态
 
 - 常规回归测试用假模型。2026-12-29 用 DeepSeek Flash 真模型完成了[日常任务对照](docs/tasks/2026-12-29-window-live-comparison.md)和[恢复、审批与接力对照](docs/tasks/2026-12-29-recovery-approval-relay.md)。新版通过本地断流后续接、停止后写入、允许一次、拒绝和 Codex 往返接力。审批由脚本点击窗口按钮。修复工作目录参数后，[审批复测](docs/tasks/2026-12-29-approval-retest.md)中拒绝从 3 次请求降为 2 次，允许一次仍为 2 次。
-- moyyi 那边的改动 2026-12-29 已合并到本地分支 `claude/standalone-moyyi`（ddc0bb8），没有推送。[connect/moyyi.patch](connect/moyyi.patch) 是合并前的底稿，以 moyyi 里的为准。
+- moyyi 那边的改动已经合并进 moyyi 仓库。[connect/moyyi.patch](connect/moyyi.patch) 是合并前的底稿，以 moyyi 里的为准。
+- 版本从 0.1.0 开始，和 moyyi 分开管理。`moyyi-harness status` 里的 `protocol` 是接口版本，现在是 1；什么时候要加，见 [ADR 0069](docs/decisions/0069-separate-release.md)。还没有公开发布。
 
 ## 怎么接到 moyyi
 

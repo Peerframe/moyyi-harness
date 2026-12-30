@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createRuntime, kimiApiProfile } from "moyyi/runtime";
+import { createRuntime, kimiApiProfile } from "moyyi-harness/runtime";
 
 // This file is copied outside the source checkout. Only the installed provider can decode it.
 const directory = mkdtempSync(join(tmpdir(), "moyyi-installed-kimi-"));

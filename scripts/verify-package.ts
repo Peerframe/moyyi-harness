@@ -88,7 +88,7 @@ try {
     ...npmOptions,
     candidate.artifact,
   ]);
-  const localPackage = join(consumer, "node_modules/moyyi");
+  const localPackage = join(consumer, "node_modules/moyyi-harness");
   assert(!existsSync(join(localPackage, "src")), "Installed package must not fall back to source");
   for (const dependency of ["typescript", "vitest", "@biomejs"])
     assert(
@@ -125,7 +125,7 @@ try {
     JSON.parse(readFileSync(join(repository, "package-lock.json"), "utf8")),
   );
   checks.globalDependencyResolution = assertInstalledDependencyGraph(
-    join(prefix, "lib/node_modules/moyyi"),
+    join(prefix, "lib/node_modules/moyyi-harness"),
     JSON.parse(readFileSync(join(repository, "package-lock.json"), "utf8")),
   );
   assert.deepEqual(
@@ -237,7 +237,7 @@ try {
   ).trim();
   const preserved = join(temporary, "user-data-canary");
   writeFileSync(preserved, "UNRELATED_DATA");
-  runNpm(["uninstall", "--global", "--prefix", prefix, ...npmOptions, "moyyi"]);
+  runNpm(["uninstall", "--global", "--prefix", prefix, ...npmOptions, "moyyi-harness"]);
   assert(!existsSync(bin));
   assert.equal(readFileSync(preserved, "utf8"), "UNRELATED_DATA");
   checks.uninstall = "isolated global command removed; separate data preserved";

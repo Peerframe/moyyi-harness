@@ -1,4 +1,4 @@
-# moyyi contributor instructions
+# moyyi-harness contributor instructions
 
 These apply to human contributors and coding agents. `CLAUDE.md` imports this file; edit this one.
 
@@ -77,6 +77,7 @@ npm run moyyi            # run the CLI from source
   and license.
 - The messages in `src/bridge/protocol.ts` are shared with the window's `core/harness.js`. Change
   both together, and test the window with `TEST_HARNESS=<dist/bridge/main.js> npm test` there.
+  Raise `BRIDGE_PROTOCOL` when [ADR 0069](docs/decisions/0069-separate-release.md) says so.
 
 ## Before handing off
 

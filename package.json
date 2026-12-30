@@ -1,7 +1,7 @@
 {
-  "name": "moyyi",
-  "version": "0.0.0",
-  "description": "A personal general-purpose agent with a self-owned core.",
+  "name": "moyyi-harness",
+  "version": "0.1.0",
+  "description": "The pay-per-use Harness agent for the moyyi window, with a self-owned core.",
   "private": true,
   "type": "module",
   "license": "Apache-2.0",

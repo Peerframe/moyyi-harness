@@ -5,13 +5,13 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { UNKNOWN_USAGE } from "moyyi/contracts";
-import { createRuntime } from "moyyi/runtime";
+import { UNKNOWN_USAGE } from "moyyi-harness/contracts";
+import { createRuntime } from "moyyi-harness/runtime";
 
 // This file is copied into a fresh consumer. Only the installed public runtime is imported.
 const workspace = realpathSync(process.argv[2]);
 const temporary = realpathSync(mkdtempSync(join(tmpdir(), "moyyi-installed-documents-")));
-const runtimeEntry = fileURLToPath(import.meta.resolve("moyyi/runtime"));
+const runtimeEntry = fileURLToPath(import.meta.resolve("moyyi-harness/runtime"));
 const packageRoot = dirname(dirname(dirname(runtimeEntry)));
 assert(!existsSync(join(packageRoot, "src")));
 const require = createRequire(runtimeEntry);

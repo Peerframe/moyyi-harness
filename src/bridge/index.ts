@@ -23,7 +23,12 @@ import { configureCliHost, loadCliHost } from "../runtime/cli-host.ts";
 import { createRuntime, type Runtime, type RuntimeOptions } from "../runtime/index.ts";
 import { requestedCommand, singleCommand } from "./command-report.ts";
 import { RequestMeter } from "./meter.ts";
-import type { BridgeMessage, FailureCode, WindowMessage } from "./protocol.ts";
+import {
+  BRIDGE_PROTOCOL,
+  type BridgeMessage,
+  type FailureCode,
+  type WindowMessage,
+} from "./protocol.ts";
 import { windowCatalog, windowToolOrder } from "./tool-catalog.ts";
 
 /** Paid requests per turn unless the owner's host file sets its own limit. */
@@ -37,6 +42,7 @@ export const bridgeHome = () => join(homedir(), ".moyyi-harness");
 type Start = Extract<WindowMessage, { type: "start" }>;
 
 export interface BridgeStatus {
+  readonly protocol: number;
   readonly ready: boolean;
   readonly reason?: "missing" | "invalid";
   readonly provider?: string;
@@ -79,12 +85,14 @@ export function windowTools(host: RuntimeOptions, start: Start) {
 
 /** Reads the owner's host file. It never touches a credential or the network. */
 export async function bridgeStatus(home: string): Promise<BridgeStatus> {
+  const protocol = BRIDGE_PROTOCOL;
   const file = join(home, "host.mjs");
-  if (!existsSync(file)) return { ready: false, reason: "missing" };
+  if (!existsSync(file)) return { protocol, ready: false, reason: "missing" };
   try {
     const host = await loadCliHost(file);
-    if (!host.model) return { ready: false, reason: "invalid" };
+    if (!host.model) return { protocol, ready: false, reason: "invalid" };
     return {
+      protocol,
       ready: true,
       provider: host.model.provider,
       model: host.model.model,
@@ -93,7 +101,7 @@ export async function bridgeStatus(home: string): Promise<BridgeStatus> {
     };
   } catch {
     // Trusted configuration can throw secrets; report only that it does not load.
-    return { ready: false, reason: "invalid" };
+    return { protocol, ready: false, reason: "invalid" };
   }
 }
 

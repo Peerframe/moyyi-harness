@@ -3,6 +3,7 @@ import type { ClientRequest, IncomingMessage } from "node:http";
 import { Agent, request as httpsRequest, type RequestOptions } from "node:https";
 import { isIP } from "node:net";
 import { parseStrictJson } from "../../contracts/index.ts";
+import { USER_AGENT } from "../version.ts";
 
 const MAX_BYTES = 32 * 1024;
 const MAX_RECORDS = 64;
@@ -125,7 +126,7 @@ export function resolveCloudflareDns(
         headers: {
           Accept: "application/dns-json",
           "Accept-Encoding": "identity",
-          "User-Agent": "moyyi/0.0.0",
+          "User-Agent": USER_AGENT,
         },
         // Bootstrap does not use the system resolver or give model-selected URLs an IP bypass.
         lookup: (_hostname, _options, callback) => {

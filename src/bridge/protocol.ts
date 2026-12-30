@@ -7,6 +7,13 @@
 import type { WorkspaceSnapshot } from "../contracts/index.ts";
 import type { BridgeUsage } from "./meter.ts";
 
+/**
+ * Version of this line protocol, reported by `status`. The window and this program are released
+ * separately, so the window can check it before sending anything. Raise it when a side that does
+ * not know a change would behave wrongly; a field the other side may safely ignore keeps it.
+ */
+export const BRIDGE_PROTOCOL = 1;
+
 export type WindowPermission = "view" | "work" | "free";
 
 export type WindowMessage =

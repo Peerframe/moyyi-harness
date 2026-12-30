@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { expect, it, vi } from "vitest";
+import { USER_AGENT } from "../version.ts";
 import { resolveCloudflareDns } from "./web-doh.ts";
 
 const hostname = "site.example.com";
@@ -71,7 +72,7 @@ it("uses only the fixed endpoint, bootstrap IP and original TLS hostname, then d
     headers: {
       Accept: "application/dns-json",
       "Accept-Encoding": "identity",
-      "User-Agent": "moyyi/0.0.0",
+      "User-Agent": USER_AGENT,
     },
   });
   expect(w.send.mock.calls[0]?.[0].headers).not.toHaveProperty("Authorization");

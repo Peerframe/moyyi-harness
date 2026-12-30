@@ -1,7 +1,7 @@
 # Client protocol acceptance
 
-The local candidate exposes `moyyi/runtime` (`createRuntime` and host/runtime types) and
-`moyyi/contracts` (commands, events and plugin contracts). The CLI and programmatic clients use
+The local candidate exposes `moyyi-harness/runtime` (`createRuntime` and host/runtime types) and
+`moyyi-harness/contracts` (commands, events and plugin contracts). The CLI and programmatic clients use
 the same `send`/`subscribe` protocol. This is an in-process API for trusted host code; it does not
 add an HTTP endpoint, JSON-RPC server, authenticated remote boundary or a GUI.
 

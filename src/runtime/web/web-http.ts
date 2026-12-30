@@ -4,6 +4,7 @@ import type { ClientRequest, IncomingMessage } from "node:http";
 import { Agent, request as httpsRequest, type RequestOptions } from "node:https";
 import { isIP } from "node:net";
 import type { WebResponse } from "../../contracts/index.ts";
+import { USER_AGENT } from "../version.ts";
 import { resolveCloudflareDns } from "./web-doh.ts";
 
 export type WebDnsMode = "system" | "cloudflare-doh";
@@ -190,7 +191,7 @@ export function fetchPublicText(
             headers: {
               Accept: "text/plain, text/html, application/json",
               "Accept-Encoding": "identity",
-              "User-Agent": "moyyi/0.0.0",
+              "User-Agent": USER_AGENT,
             },
             lookup: (_hostname, _options, callback) => {
               if (!live()) {

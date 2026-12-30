@@ -1,10 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 const entry = resolve("src/cli/main.ts");
+const { version } = JSON.parse(readFileSync(resolve("package.json"), "utf8"));
 const roots: string[] = [];
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), "moyyi-cli-process-"));
@@ -31,7 +32,7 @@ afterEach(() => {
 describe("CLI process through actual runtime", () => {
   it("supports help and version without configuring a model", () => {
     expect(run(["--help"]).stdout).toContain("--host FILE");
-    expect(run(["--version"]).stdout.trim()).toBe("0.0.0");
+    expect(run(["--version"]).stdout.trim()).toBe(version);
     expect(run([]).status).toBe(2);
   });
   it("runs a real read, preserves a session and resumes it", () => {

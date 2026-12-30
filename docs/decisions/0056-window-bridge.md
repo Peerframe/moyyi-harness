@@ -1,7 +1,8 @@
 # ADR 0056: Window bridge
 
 - Date: 2026-12-29
-- Status: implemented; not merged into the moyyi window yet. Awaiting the owner's decision.
+- Status: implemented and merged into the moyyi window on 2026-12-29. Versioned by
+  [ADR 0069](0069-separate-release.md).
 
 ## Context
 

@@ -56,7 +56,7 @@ policy implementation yet.
 
 The M4 candidate adds trusted local `backupLocalStore({ dataDirectory, destination })` and
 `restoreLocalStore({ dataDirectory, backupDirectory, rescueDestination })` exports through
-`moyyi/runtime`. Close the runtime first. These functions take the store writer lock and check
+`moyyi-harness/runtime`. Close the runtime first. These functions take the store writer lock and check
 all sessions. Restore validates a private copy, refuses unsettled work/leases, publishes a rescue
 backup, then replaces the database in place while retaining the live directory and writer-lock
 inode. It preserves previous blobs and never replays actions. The desktop separately wraps this

@@ -85,7 +85,7 @@ the original checks. See [ADR 0057](decisions/0057-incomplete-text-history.md).
 ## Opt-in recording and offline replay
 
 Installed hosts import `FileRecordingSink`, `loadModelRecordings` and `deepSeekApiProfile`
-from `moyyi/runtime`. Add to a connected runtime:
+from `moyyi-harness/runtime`. Add to a connected runtime:
 
 ```ts
 modelRecording: {

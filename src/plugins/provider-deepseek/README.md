@@ -19,7 +19,7 @@ requests. No prompt, tool definition, output limit or model selection changes wi
 See the [official effort mapping](https://api-docs.deepseek.com/guides/thinking_mode/).
 
 `deepSeekApiProfile(effort)` binds recording/replay to the selected effort. High uses the current
-constant; other efforts have distinct suffixes. Runtime exposes the helper through `moyyi/runtime`
+constant; other efforts have distinct suffixes. Runtime exposes the helper through `moyyi-harness/runtime`
 and uses the host's `deepseekReasoningEffort` setting for both live connections and offline replay.
 See [ADR 0023](../../../docs/decisions/0023-configurable-deepseek-reasoning.md).
 

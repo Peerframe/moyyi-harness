@@ -353,8 +353,8 @@ See [web usage and limits](web.md) and [Anthropic usage](anthropic.md).
 ## Local candidate packaging (merged phase 6)
 
 [ADR 0016](decisions/0016-local-installable-candidate.md) keeps the existing layers and compiles
-production ESM/declarations into a private npm tarball. `moyyi/runtime` exports the composition
-root and existing trusted-host configuration helpers; `moyyi/contracts` exports commands, events
+production ESM/declarations into a private npm tarball. `moyyi-harness/runtime` exports the composition
+root and existing trusted-host configuration helpers; `moyyi-harness/contracts` exports commands, events
 and plugin contracts. No internal wildcard entry or new network protocol is introduced. Installed
 clients use the same send/subscribe/idle/close lifecycle as the CLI.
 

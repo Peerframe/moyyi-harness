@@ -1,9 +1,10 @@
 # Install a local candidate
 
-Phase 6 prepares an installable CLI and programmatic package. This is a **local development
-candidate**, not an official release. No npm publication, GitHub Release, tag, signed installer,
-registry name reservation or automatic update is performed. The package retains `private: true`
-and version `0.0.0`; the tarball SHA-256 and source revision identify a candidate.
+The `moyyi-harness` package holds the program the moyyi window starts, the CLI and the programmatic
+entry points. This is a **local candidate**, not an official release. No npm publication, GitHub
+Release, tag, signed installer, registry name reservation or automatic update is performed. The
+package retains `private: true`; its version, tarball SHA-256 and source revision identify a
+candidate. See [ADR 0069](decisions/0069-separate-release.md).
 
 ## Requirements
 
@@ -52,14 +53,14 @@ Use the exact artifact path printed above. A project-local install is:
 mkdir -p /absolute/private/moyyi-client
 cd /absolute/private/moyyi-client
 npm init -y
-npm install --ignore-scripts /absolute/path/to/moyyi-0.0.0-HASH.tgz
+npm install --ignore-scripts /absolute/path/to/moyyi-harness-VERSION-HASH.tgz
 ./node_modules/.bin/moyyi --help
 ```
 
 For a command in an explicitly chosen user-owned prefix:
 
 ```sh
-npm install --global --prefix /absolute/private/moyyi-prefix --ignore-scripts /absolute/path/to/moyyi-0.0.0-HASH.tgz
+npm install --global --prefix /absolute/private/moyyi-prefix --ignore-scripts /absolute/path/to/moyyi-harness-VERSION-HASH.tgz
 /absolute/private/moyyi-prefix/bin/moyyi --version
 ```
 
@@ -80,9 +81,9 @@ the existing explicit `--host /absolute/private/host.mjs` configuration. See [CL
 your deliberate model connection and tasks. Installation does not discover credentials, enable
 tools, relax approvals or prove remote API compatibility.
 
-Installed modules expose `moyyi/runtime` and `moyyi/contracts` for a trusted local client or host;
+Installed modules expose `moyyi-harness/runtime` and `moyyi-harness/contracts` for a trusted local client or host;
 see [client protocol](client-protocol.md). Place a host that imports these package entry points
-under the consumer project that contains `node_modules/moyyi`, so Node can resolve them. A global
+under the consumer project that contains `node_modules/moyyi-harness`, so Node can resolve them. A global
 CLI install alone does not add a package to unrelated host modules' import search path.
 
 ## Upgrade or remove a candidate
@@ -107,10 +108,10 @@ Restoring a format 1 backup migrates a private copy and leaves that backup uncha
 [ADR 0046](decisions/0046-recorded-tool-output.md).
 
 ```sh
-npm uninstall --global --prefix /absolute/private/moyyi-prefix moyyi
+npm uninstall --global --prefix /absolute/private/moyyi-prefix moyyi-harness
 ```
 
-For a project-local installation run `npm uninstall moyyi` in that consumer. Neither operation
+For a project-local installation run `npm uninstall moyyi-harness` in that consumer. Neither operation
 deletes separate `--data` directories or `~/.moyyi/data`. Remove those only by a separate deliberate
 data-deletion action. Usage guides in the package are a subset; architecture, ADR, research and
-historical links refer to the full [repository documentation](https://github.com/Peerframe/moyyi/tree/main/docs).
+historical links refer to the `docs` folder of this repository.

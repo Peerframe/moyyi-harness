@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
 import { UNKNOWN_USAGE } from "../contracts/index.ts";
 import { Bridge, bridgeStatus } from "./index.ts";
-import type { BridgeMessage, WindowMessage } from "./protocol.ts";
+import { BRIDGE_PROTOCOL, type BridgeMessage, type WindowMessage } from "./protocol.ts";
 
 type Done = Extract<BridgeMessage, { type: "done" }>;
 function windowHost(source: string) {
@@ -107,7 +107,11 @@ it.each([
   "mcp:{servers:[{}]}",
 ])("rejects conflicting %s during both status and start", async (option) => {
   const b = windowHost(`export default {${deepseek},${option}};`);
-  expect(await bridgeStatus(b.home)).toEqual({ ready: false, reason: "invalid" });
+  expect(await bridgeStatus(b.home)).toEqual({
+    protocol: BRIDGE_PROTOCOL,
+    ready: false,
+    reason: "invalid",
+  });
   expect(await b.start()).toMatchObject({ outcome: "failed", code: "setup" });
   expect(b.events).toHaveLength(1);
   expect(await b.say("queued after rejection")).toMatchObject({

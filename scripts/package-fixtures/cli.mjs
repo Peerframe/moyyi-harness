@@ -29,7 +29,7 @@ while (!existsSync(join(packageDirectory, "package.json"))) {
   packageDirectory = parent;
 }
 const manifest = JSON.parse(readFileSync(join(packageDirectory, "package.json"), "utf8"));
-assert.equal(manifest.name, "moyyi");
+assert.equal(manifest.name, "moyyi-harness");
 assert.equal(typeof manifest.bin?.moyyi, "string");
 assert.equal(realpathSync(resolve(packageDirectory, manifest.bin.moyyi)), entry);
 assert.equal(manifest.bin.moyyi, "dist/cli/main.js", "Probe must use the compiled package entry");

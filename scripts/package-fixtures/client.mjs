@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { UNKNOWN_USAGE } from "moyyi/contracts";
+import { UNKNOWN_USAGE } from "moyyi-harness/contracts";
 import {
   ANTHROPIC_API_PROFILE,
   createRuntime,
@@ -10,7 +10,7 @@ import {
   FileRecordingSink,
   loadModelRecordings,
   WebPolicy,
-} from "moyyi/runtime";
+} from "moyyi-harness/runtime";
 
 // Copied outside the repository by the package gate. Every model response is synthetic;
 // runtime, installed imports, filesystem effects, approvals and SQLite remain real.

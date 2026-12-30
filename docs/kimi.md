@@ -63,7 +63,7 @@ tool continuation, last-request authority, recording/replay and compaction/resta
 verify:package` also checks the installed adapter from outside the source checkout without keys
 or real HTTP. These checks do not certify factual answers.
 
-Use `kimiApiProfile(effort)` from `moyyi/runtime` when explicitly configuring model recordings or
+Use `kimiApiProfile(effort)` from `moyyi-harness/runtime` when explicitly configuring model recordings or
 replay. The configured effort and recording profile must match. Replay does not accept a live
 connection or fall back to the network. Treat transcripts/recordings as private content.
 

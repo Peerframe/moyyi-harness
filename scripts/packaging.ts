@@ -125,7 +125,7 @@ export interface Candidate {
 export function buildCandidate(): Candidate {
   const pkg = JSON.parse(readFileSync(join(repository, "package.json"), "utf8"));
   assert.equal(pkg.private, true, "Candidate must retain the npm publication guard");
-  assert.equal(pkg.version, "0.0.0", "A release version requires a separate decision");
+  assert.match(pkg.version, /^\d+\.\d+\.\d+$/, "Candidate needs a plain release version");
   for (const name of ["preinstall", "install", "postinstall", "prepare", "publish", "postpublish"])
     assert(!pkg.scripts?.[name], "Candidates must not depend on installation/publication hooks");
   const temporary = mkdtempSync(join(tmpdir(), "moyyi-pack-"));
@@ -136,7 +136,7 @@ export function buildCandidate(): Candidate {
     );
     assert(Array.isArray(result) && result.length === 1);
     const packed = result[0];
-    assert.equal(packed.name, "moyyi");
+    assert.equal(packed.name, "moyyi-harness");
     assert.equal(packed.version, pkg.version);
     assert.equal(packed.filename, basename(packed.filename));
     const paths = packed.files.map((file: { path: string }) => file.path);
@@ -150,7 +150,7 @@ export function buildCandidate(): Candidate {
       directory,
       "Artifact directory must not redirect outside the checkout",
     );
-    const artifact = join(directory, `moyyi-${pkg.version}-${sha256.slice(0, 12)}.tgz`);
+    const artifact = join(directory, `moyyi-harness-${pkg.version}-${sha256.slice(0, 12)}.tgz`);
     // The checkout may be on a different volume from os.tmpdir(). Publish from a sibling
     // temporary file so the only rename is atomic and stays on the artifact filesystem.
     const pending = join(directory, `.candidate-${randomUUID()}.tmp`);

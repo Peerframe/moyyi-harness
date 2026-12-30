@@ -1,4 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import { PRODUCT } from "../version.ts";
 
 /** Protocol versions this client speaks; the newest is offered first. */
 export const MCP_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"] as const;
@@ -70,7 +71,7 @@ export class McpStdioClient {
         {
           protocolVersion: MCP_PROTOCOL_VERSIONS[0],
           capabilities: {},
-          clientInfo: { name: "moyyi", version: "0.0.0" },
+          clientInfo: PRODUCT,
         },
         options.startupTimeoutMs,
       )) as { protocolVersion?: unknown } | null;
