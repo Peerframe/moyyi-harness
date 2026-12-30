@@ -77,9 +77,10 @@ field disappears at completion. The documented stateless input sends only full v
 the auxiliary field never reaches normalized recordings, context or a later request.
 The adapter also refuses incomplete or unproven assistant history when tools or historical calls
 are present. It retains all actual visible reasoning, without requiring or fabricating reasoning
-on every complete turn. A cancelled or truncated conversation may therefore require a new session;
-automatic context rebuilding is not
-implemented. No partial reasoning is silently presented as a complete continuation.
+on every complete turn. For a later request the default context builder projects an interrupted or
+truncated text reply as a fixed notice, keeping the original and its usage in history. This includes
+visible reasoning. Incomplete messages with tool calls or provider-bound state remain subject to
+the original checks. See [ADR 0057](decisions/0057-incomplete-text-history.md).
 
 ## Opt-in recording and offline replay
 

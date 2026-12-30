@@ -14,8 +14,20 @@ export const shellTool: ToolDefinition = {
   inputSchema: {
     type: "object",
     properties: {
-      command: { type: "string", minLength: 1, maxLength: 16384 },
-      cwd: { type: "string", minLength: 1, maxLength: 4096 },
+      command: {
+        type: "string",
+        description:
+          "When asked just to run a specific command, run it verbatim. Report its foreground exit code and output (even if empty) without adding or repeating checks. Verify separate outcomes when required.",
+        minLength: 1,
+        maxLength: 16384,
+      },
+      cwd: {
+        type: "string",
+        description:
+          "Omit for the workspace root. Otherwise use a relative directory without '..'.",
+        minLength: 1,
+        maxLength: 4096,
+      },
       timeoutMs: { type: "integer", minimum: 1, maximum: 3600000 },
       background: { type: "boolean" },
     },
@@ -31,7 +43,7 @@ export const shellTool: ToolDefinition = {
     const background = input.background === true;
     const process = await context.processes.prepare({
       command: input.command as string,
-      cwd: input.cwd ?? ".",
+      cwd: input.cwd === context.workspaceRoot ? "." : (input.cwd ?? "."),
       timeoutMs: input.timeoutMs ?? (background ? 600000 : 30000),
       ...(background ? { background: true } : {}),
     });
@@ -61,6 +73,16 @@ export const shellTool: ToolDefinition = {
         ],
         evidence: `Started in the background as ${result.handle}; it may still be running and changing files.`,
       };
+    // The process demonstrably failed by signal. Its partial file changes remain unverified.
+    if (
+      context.signal.aborted &&
+      result.termination === "cancelled" &&
+      result.stoppedGroup === true
+    ) {
+      const evidence =
+        "Command stopped by signal; process group closed. Changes may be partial. Inspect files before continuing. Do not repeat the command.";
+      return { status: "failed", evidence, content: [{ type: "text", text: evidence }] };
+    }
     if (result.termination !== "exited")
       throw Error(`Command ${result.termination}; changes may be partial. ${result.output}`);
     return {

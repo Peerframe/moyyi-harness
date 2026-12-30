@@ -323,6 +323,7 @@ async function runGroup(
     let stoppingAt: number | undefined;
     let killed = false;
     let groupGone = false;
+    let signalExit = false;
     const child = spawn(plan.command, [...plan.args], {
       cwd: resolve(proposal.workspaceRoot, proposal.cwd),
       env: { ...plan.env },
@@ -362,7 +363,15 @@ async function runGroup(
       child.stderr.destroy();
       // A bounded UTF-8 decoder does not publish a cut codepoint as a replacement character.
       const text = new TextDecoder().decode(Buffer.concat(output, bytes), { stream: true });
-      resolveResult({ termination: termination ?? "unknown", exitCode, output: text, truncated });
+      resolveResult({
+        termination: termination ?? "unknown",
+        exitCode,
+        output: text,
+        truncated,
+        ...(termination === "cancelled" && signalExit && exited && closed && groupGone
+          ? { stoppedGroup: true as const }
+          : {}),
+      });
     };
     const stop = (reason: ProcessResult["termination"]) => {
       if (!termination || termination === "exited") termination = reason;
@@ -420,6 +429,7 @@ async function runGroup(
     child.once("exit", (code, signal) => {
       exited = true;
       exitCode = code;
+      signalExit = signal === "SIGTERM" || signal === "SIGKILL";
       if (!termination) termination = signal === null && code !== null ? "exited" : "unknown";
       // Even successful shells can leave background children holding pipes or modifying files.
       stop(termination);

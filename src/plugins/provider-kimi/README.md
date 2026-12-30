@@ -11,6 +11,13 @@ is `low`. `host.config` must be absent. The model profile is a 1,048,576-token c
 `stream_options.include_usage: true`. The last-answer `tool_choice: none` retains tool definitions
 and complete history; returned calls under that choice are protocol errors.
 
+## Model experience
+
+The profile opts into a short deterministic notice in later requests for incomplete text or
+visible reasoning without tools or replay state. The original draft stays in the transcript.
+The notice changes the prefix only at the affected turn and adds no automatic requests.
+See [ADR 0057](../../../docs/decisions/0057-incomplete-text-history.md).
+
 Assistant history must have a complete `end_turn`, `tool_use`, or `refusal` outcome. Full
 visible `reasoning_content` is preserved exactly; summary/opaque reasoning, images, unsupported
 content and interrupted/unproven assistant history fail before transport. Local function IDs

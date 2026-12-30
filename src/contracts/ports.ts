@@ -117,6 +117,8 @@ export interface ContextInput {
   readonly tools: readonly ToolSpec[];
   /** A final-answer request retains tool history but forbids new tool calls. */
   readonly toolChoice?: "none";
+  /** Opt-in runtime metadata following the first visible user input, outside the shared prefix. */
+  readonly workspacePath?: string;
   /** Collected from plugin context sources before building. */
   readonly sections: readonly ContextSection[];
   /** Effects the model must be told about regardless of compaction. */

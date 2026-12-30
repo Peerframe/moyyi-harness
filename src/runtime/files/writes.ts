@@ -28,6 +28,13 @@ export type WriteCheckpoint =
   | "after_publish"
   | "after_parent_sync";
 export interface WorkspaceWriteOptions {
+  /** Host-only, post-publication snapshot. Never inferred from model-visible tool text. */
+  readonly onSnapshot?: (
+    snapshot: WorkspaceSnapshot & {
+      readonly beforeIdentity: readonly [number, number] | null;
+      readonly afterIdentity: readonly [number, number] | null;
+    },
+  ) => void;
   readonly checkpoint?: (point: WriteCheckpoint) => void;
   /** Separate authority to disclose the verified bytes; absent means no disclosure. */
   readonly canReadPostcheck?: (path: string) => boolean;
@@ -513,6 +520,15 @@ class WriteScope {
         const post = await this.read(mutation.path);
         if (!matches(post.version, afterHash, mutation.mode))
           throw new WriteError("Published file changed before verification");
+        if (this.options.onSnapshot) {
+          const identity = ({ target: { stat } }: Inspected) =>
+            stat ? ([stat.dev, stat.ino] as const) : null;
+          this.options.onSnapshot({
+            ...snapshot,
+            beforeIdentity: identity(before),
+            afterIdentity: identity(post),
+          });
+        }
         if (this.canReadPostcheck(post.version.path))
           postcheck = { text: post.version.text, bytes: post.bytes?.byteLength ?? 0 };
         return {

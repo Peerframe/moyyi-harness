@@ -48,6 +48,8 @@ export type ClientCommand =
       /** Must match the digest that was shown; a stale approval is rejected. */
       readonly digest: ActionDigest;
       readonly decision: "approve" | "deny";
+      /** Explicit decline only. Close this batch and answer without tools until new user input. */
+      readonly finish?: true;
       /**
        * `session` also stops asking for similar actions in this session (the same tool, or the
        * same exact shell command) until it is loaded again or the runtime closes. Approve only.
@@ -63,7 +65,11 @@ export type RuntimeEvent =
       readonly state: "failed";
       readonly error: string;
     }
-  | { readonly type: "session.ready"; readonly sessionId: SessionId }
+  | {
+      readonly type: "session.ready";
+      readonly sessionId: SessionId;
+      readonly unsettledWorkspace?: true;
+    }
   | { readonly type: "session.listed"; readonly page: SessionListPage }
   | { readonly type: "session.results"; readonly page: SessionResultsPage }
   | { readonly type: "run.started"; readonly runId: RunId; readonly sessionId: SessionId }

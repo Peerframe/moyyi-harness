@@ -15,6 +15,8 @@ export interface RequestPlanInput {
   /** Requests already sent in this run, including retries. */
   readonly requests: number;
   readonly evidenceAnswerEnabled: boolean;
+  /** The host closed tool use early for this answer. */
+  readonly answerOnly?: boolean;
   /** The previous tool-free response was a complete draft answer. */
   readonly draftReady: boolean;
   /** The investigation phase deadline has passed. */
@@ -44,7 +46,7 @@ export function planRequest(input: RequestPlanInput): RequestPlan {
           : undefined;
   return {
     remaining,
-    finalRequest: remaining === 1 || reason !== undefined,
+    finalRequest: input.answerOnly === true || remaining === 1 || reason !== undefined,
     ...(reason ? { evidenceAnswer: reason } : {}),
   };
 }

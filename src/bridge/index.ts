@@ -21,7 +21,10 @@ import type {
 } from "../contracts/index.ts";
 import { configureCliHost, loadCliHost } from "../runtime/cli-host.ts";
 import { createRuntime, type Runtime, type RuntimeOptions } from "../runtime/index.ts";
+import { requestedCommand, singleCommand } from "./command-report.ts";
+import { RequestMeter } from "./meter.ts";
 import type { BridgeMessage, FailureCode, WindowMessage } from "./protocol.ts";
+import { windowCatalog } from "./tool-catalog.ts";
 
 /** Paid requests per turn unless the owner's host file sets its own limit. */
 export const DEFAULT_REQUESTS = 30;
@@ -39,6 +42,39 @@ export interface BridgeStatus {
   readonly provider?: string;
   readonly model?: string;
   readonly requests?: number;
+  readonly sharedBudget?: true;
+}
+
+function windowLimit(host: RuntimeOptions, remaining = 500): number {
+  const limit = host.limits?.maxModelRequests ?? DEFAULT_REQUESTS;
+  if (
+    !host.model ||
+    !Number.isSafeInteger(limit) ||
+    limit < 1 ||
+    limit > 500 ||
+    !Number.isSafeInteger(remaining) ||
+    remaining < 1 ||
+    remaining > 500 ||
+    host.store ||
+    host.policy ||
+    host.workspaceWrites ||
+    host.workspaceProcesses ||
+    host.mcp?.servers.length ||
+    host.subagents ||
+    host.developmentPlugins?.length
+  )
+    throw Error("Incompatible window host");
+  return Math.min(limit, remaining);
+}
+
+const writeTools = new Set(["create", "edit", "undo", "shell", "shell_output", "shell_stop"]);
+export function windowTools(host: RuntimeOptions, start: Start) {
+  return (name: string) => {
+    if (name === "web_fetch")
+      return start.permission !== "view" && !!host.web?.allowedOrigins.length;
+    if (name === "web_search") return start.permission !== "view" && !!host.web?.search;
+    return start.permission !== "view" || !writeTools.has(name);
+  };
 }
 
 /** Reads the owner's host file. It never touches a credential or the network. */
@@ -52,7 +88,8 @@ export async function bridgeStatus(home: string): Promise<BridgeStatus> {
       ready: true,
       provider: host.model.provider,
       model: host.model.model,
-      requests: host.limits?.maxModelRequests ?? DEFAULT_REQUESTS,
+      requests: windowLimit(host),
+      sharedBudget: true,
     };
   } catch {
     // Trusted configuration can throw secrets; report only that it does not load.
@@ -113,7 +150,7 @@ const windowGuidance = (note: string): Plugin => ({
 });
 
 async function optionsFor(host: RuntimeOptions, start: Start, workspace: string, data: string) {
-  if (host.store || host.policy) throw Error("The window needs its own store and policy");
+  const maxRequests = windowLimit(host, start.remaining);
   const write = start.permission !== "view";
   const configured = await configureCliHost(
     host,
@@ -123,14 +160,17 @@ async function optionsFor(host: RuntimeOptions, start: Start, workspace: string,
       allowShellWrite: write,
       ...(write ? { shellToolchain: "node" as const } : {}),
       autoCompact: true,
-      maxRequests: host.limits?.maxModelRequests ?? DEFAULT_REQUESTS,
+      maxRequests,
       timeoutSeconds: TURN_TIMEOUT_MS / 1000,
     },
     false,
   );
   return {
     ...configured,
+    // A lost network response does not prove the provider did not receive the request.
+    limits: { ...configured.limits, maxRetries: 0 },
     dataDirectory: data,
+    ...(maxRequests < 2 ? { evidenceAnswer: false } : {}),
     plugins: [
       ...(configured.plugins ?? []),
       ...(start.note ? [{ plugin: windowGuidance(start.note) }] : []),
@@ -139,7 +179,6 @@ async function optionsFor(host: RuntimeOptions, start: Start, workspace: string,
       ? {
           mcp: {
             servers: [
-              ...(configured.mcp?.servers ?? []),
               // The window decides and asks for these calls itself, and may wait for its user.
               { name: "moyyi", ...start.tools, approval: "allow" as const, timeoutMs: 600_000 },
             ],
@@ -192,7 +231,17 @@ export class Bridge {
   #streamed = false;
   #over = false;
   #stopped = false;
-  #usage = { requests: 0, inputTokens: 0, outputTokens: 0 };
+  #limit = DEFAULT_REQUESTS;
+  #workspace = "";
+  #command: string | undefined;
+  #unsettled = false;
+  #audit: string | undefined;
+  #blocked = false;
+  readonly #verified = new Map<
+    string,
+    NonNullable<Extract<BridgeMessage, { type: "result" }>["snapshot"]>
+  >();
+  readonly #meter = new RequestMeter((requests) => this.#emit({ type: "dispatch", requests }));
   readonly #asks = new Map<string, ActionDigest>();
   readonly #effects = new Map<string, { call: string; tool: string }>();
   /** Runs a command at a time, so a message sent while the turn ends is never dropped. */
@@ -210,7 +259,7 @@ export class Bridge {
   receive(message: WindowMessage): Promise<void> {
     // Stop and answers must not wait behind a start or message that is still in progress.
     if (message.type === "stop") return this.#stop();
-    if (message.type === "answer") return this.#answer(message.id, message.allow);
+    if (message.type === "answer") return this.#answer(message.id, message.allow, message.finish);
     this.#queue = this.#queue.then(() =>
       message.type === "start" ? this.#start(message) : this.#say(message.text),
     );
@@ -224,6 +273,7 @@ export class Bridge {
 
   #end(outcome: "completed" | "cancelled" | "failed", code?: FailureCode, detail?: string): void {
     if (this.#over) return;
+    if (outcome !== "completed") this.#blocked = true;
     this.#last = () => this.#end(outcome, code, detail);
     this.#emit({
       type: "done",
@@ -250,8 +300,30 @@ export class Bridge {
         if (known?.workspace !== workspace) return this.#end("failed", "lost");
       }
       const host = await loadCliHost(join(this.#home, "host.mjs"));
+      this.#workspace = workspace;
+      this.#limit = windowLimit(host, start.remaining);
       this.#runtime = await createRuntime(
         await optionsFor(host, start, workspace, join(directory, key)),
+        {
+          modelDispatch: this.#meter.dispatch,
+          remainingRequests: () => this.#limit - this.#meter.snapshot().requests,
+          toolFilter: windowTools(host, start),
+          toolCatalog: windowCatalog,
+          singleTool: () => singleCommand(this.#command, workspace),
+          onSnapshot: (snapshot) => {
+            // The atomic journal commit publishes the result entry before effect.updated.
+            // Associate it with the started call here; only a successful result releases it.
+            const effect = this.#effects.get(snapshot.effectId);
+            if (
+              effect &&
+              snapshot.workspaceRoot === this.#workspace &&
+              snapshot.runId === this.#run
+            ) {
+              const { workspaceRoot: _root, beforeBlob: _blob, ...proof } = snapshot;
+              this.#verified.set(effect.call, proof);
+            }
+          },
+        },
       );
       const broken = this.#runtime.plugins.find((plugin) => plugin.state === "failed");
       if (broken) return this.#end("failed", "setup", `Plugin ${broken.name} did not load`);
@@ -268,16 +340,21 @@ export class Bridge {
         type: "ready",
         session: key,
         model: host.model?.model ?? "",
-        limit: host.limits?.maxModelRequests ?? DEFAULT_REQUESTS,
+        limit: this.#limit,
       });
     } catch {
       return this.#end("failed", "setup", "The host file, workspace or private data is not usable");
     }
+    if (this.#unsettled && start.permission !== "view") return this.#end("failed", "unsettled");
     await this.#begin(start.text);
   }
 
   async #begin(text: string): Promise<void> {
+    if (this.#blocked || this.#over) return this.#last();
     if (this.#stopped) return this.#end("cancelled");
+    if (this.#meter.snapshot().requests >= this.#limit)
+      return this.#end("failed", "limit", "model_requests");
+    this.#command = requestedCommand(text);
     await this.#runtime?.send({
       type: "run.start",
       sessionId: this.#session as SessionId,
@@ -287,7 +364,7 @@ export class Bridge {
   }
 
   async #say(text: string): Promise<void> {
-    if (!this.#runtime || !this.#session || this.#over || this.#stopped) {
+    if (!this.#runtime || !this.#session || this.#over || this.#stopped || this.#blocked) {
       this.#heard++;
       if (!this.#run) this.#last();
       return;
@@ -315,7 +392,7 @@ export class Bridge {
     await this.#begin(text);
   }
 
-  async #answer(id: string, allow: boolean): Promise<void> {
+  async #answer(id: string, allow: boolean, finish?: true): Promise<void> {
     const digest = this.#asks.get(id);
     if (!digest || !this.#asks.delete(id)) return;
     await this.#runtime?.send({
@@ -323,6 +400,7 @@ export class Bridge {
       effectId: id as EffectId,
       digest,
       decision: allow ? "approve" : "deny",
+      ...(!allow && finish ? { finish } : {}),
     });
   }
 
@@ -336,21 +414,41 @@ export class Bridge {
     switch (event.type) {
       case "session.ready":
         this.#session = event.sessionId;
+        this.#unsettled = event.unsettledWorkspace === true;
         break;
       case "run.started":
+        if (event.sessionId !== this.#session) break;
         this.#run = event.runId;
+        this.#audit = undefined;
         this.#streamed = false;
         break;
       case "assistant.delta":
+        if (event.runId !== this.#run) break;
         if (!this.#streamed) this.#emit({ type: "block" });
         this.#streamed = true;
         this.#emit({ type: "text", text: event.text });
         break;
       case "entry.appended":
         // Loading a session replays its recorded entries; only this turn's run is new.
-        if (this.#run && event.entry.runId === this.#run) this.#entry(event.entry.body);
+        if (
+          this.#run &&
+          event.entry.runId === this.#run &&
+          event.entry.sessionId === this.#session
+        ) {
+          const { body, id, parentId } = event.entry;
+          if (body.kind === "assistant_message") {
+            this.#emit({ type: "usage", ...this.#meter.record(body.usage) });
+            // Internal summaries and their cancelled tool calls are audit records only.
+            if (body.request.rendererVersion === "moyyi-compaction-v1") {
+              this.#audit = id;
+              break;
+            }
+          }
+          if (body.kind !== "tool_results" || parentId !== this.#audit) this.#entry(body);
+        }
         break;
       case "effect.updated": {
+        if (event.effect.runId !== this.#run) break;
         const { id, callId, tool, state } = event.effect;
         this.#effects.set(id, { call: callId, tool });
         if (state !== "awaiting_approval" && state !== "approved" && this.#asks.delete(id))
@@ -359,12 +457,13 @@ export class Bridge {
       }
       case "approval.requested": {
         const effect = this.#effects.get(event.effectId);
+        if (!effect) break;
         this.#asks.set(event.effectId, event.digest);
         this.#emit({
           type: "ask",
           id: event.effectId,
-          tool: effect?.tool ?? "",
-          call: effect?.call ?? "",
+          tool: effect.tool,
+          call: effect.call,
           summary: event.summary,
           detail: parsed(event.preview),
         });
@@ -373,6 +472,10 @@ export class Bridge {
       case "run.finished": {
         if (event.runId !== this.#run) break;
         this.#run = undefined;
+        if (this.#meter.exhausted) {
+          this.#end("failed", "limit", "model_requests");
+          break;
+        }
         const failed = failure(event.outcome);
         if (failed) this.#end("failed", failed.code, failed.detail);
         else this.#end(event.outcome.kind === "cancelled" ? "cancelled" : "completed");
@@ -397,15 +500,12 @@ export class Bridge {
           });
       }
       this.#streamed = false;
-      this.#usage = {
-        requests: this.#usage.requests + 1,
-        inputTokens: this.#usage.inputTokens + (body.usage.inputTokens ?? 0),
-        outputTokens: this.#usage.outputTokens + (body.usage.outputTokens ?? 0),
-      };
-      this.#emit({ type: "usage", ...this.#usage });
     } else if (body.kind === "tool_results")
-      for (const result of body.results)
+      for (const result of body.results) {
+        const snapshot = this.#verified.get(result.callId);
+        this.#verified.delete(result.callId);
         this.#emit({
+          ...(snapshot && result.status === "succeeded" ? { snapshot } : {}),
           type: "result",
           id: result.callId,
           status: result.status,
@@ -413,5 +513,6 @@ export class Bridge {
             result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n"),
           ),
         });
+      }
   }
 }

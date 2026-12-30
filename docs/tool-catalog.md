@@ -420,11 +420,13 @@ Input schema:
   "properties": {
     "command": {
       "type": "string",
+      "description": "When asked just to run a specific command, run it verbatim. Report its foreground exit code and output (even if empty) without adding or repeating checks. Verify separate outcomes when required.",
       "minLength": 1,
       "maxLength": 16384
     },
     "cwd": {
       "type": "string",
+      "description": "Omit for the workspace root. Otherwise use a relative directory without '..'.",
       "minLength": 1,
       "maxLength": 4096
     },
@@ -464,11 +466,13 @@ Input schema:
   "properties": {
     "command": {
       "type": "string",
+      "description": "When asked just to run a specific command, run it verbatim. Report its foreground exit code and output (even if empty) without adding or repeating checks. Verify separate outcomes when required.",
       "minLength": 1,
       "maxLength": 16384
     },
     "cwd": {
       "type": "string",
+      "description": "Omit for the workspace root. Otherwise use a relative directory without '..'.",
       "minLength": 1,
       "maxLength": 4096
     },

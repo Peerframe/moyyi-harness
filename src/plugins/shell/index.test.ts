@@ -43,6 +43,40 @@ describe("shell tool contract", () => {
       expect(proposal.payload).toMatchObject({ workspaceAccess });
     },
   );
+  it.each([
+    [undefined, "."],
+    [".", "."],
+    ["/fixture", "."],
+    ["src", "src"],
+    ["/fixture/src", "/fixture/src"],
+    ["/fixture-other", "/fixture-other"],
+    ["/fixture/../fixture", "/fixture/../fixture"],
+    ["..", ".."],
+  ] as const)(
+    "normalizes only the exact workspace root before validation: %s",
+    async (cwd, expected) => {
+      const proposal = await shellTool.prepare(
+        { command: "mkdir reviewed", ...(cwd === undefined ? {} : { cwd }) },
+        {
+          ...base,
+          processes: {
+            prepare: async (request) => ({
+              ...request,
+              workspaceRoot: base.workspaceRoot,
+              workspaceAccess: "read-write",
+              directoryIdentity: "1:2/1:2",
+              backend: "seatbelt",
+            }),
+            run: async () => {
+              throw Error("Approval must not execute");
+            },
+          },
+        },
+      );
+      expect(proposal.payload).toMatchObject({ cwd: expected });
+      expect(JSON.parse(proposal.preview as string).cwd).toBe(expected);
+    },
+  );
   it("fails closed without a capability", async () => {
     await expect(shellTool.prepare({ command: "true" }, base)).rejects.toThrow("unavailable");
     await expect(shellTool.execute(action, base)).rejects.toThrow("unavailable");
@@ -63,11 +97,31 @@ describe("shell tool contract", () => {
       ).rejects.toThrow(termination);
     },
   );
+  it("settles only a cancelled command with confirmed signal exit and group cleanup", async () => {
+    const result = await shellTool.execute(action, {
+      ...base,
+      signal: AbortSignal.abort(),
+      processes: {
+        prepare: async () => {
+          throw Error("unused");
+        },
+        run: async () => ({
+          termination: "cancelled",
+          exitCode: null,
+          stoppedGroup: true,
+          output: "",
+          truncated: false,
+        }),
+      },
+    });
+    expect(result.status).toBe("failed");
+    expect(result.evidence).toContain("partial");
+  });
   it.each([0, 7])("reports observed exit %s without retry", async (exitCode) => {
     const result: ProcessResult = {
       termination: "exited",
       exitCode,
-      output: "hello",
+      output: exitCode ? "hello" : "",
       truncated: false,
     };
     const outcome = await shellTool.execute(action, {
@@ -80,6 +134,8 @@ describe("shell tool contract", () => {
       },
     });
     expect(outcome.status).toBe(exitCode === 0 ? "succeeded" : "failed");
+    const part = outcome.content[0];
+    expect(part?.type === "text" && JSON.parse(part.text)).toEqual(result);
   });
 });
 

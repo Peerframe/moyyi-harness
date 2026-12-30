@@ -33,6 +33,31 @@ const input = (change: Partial<ContextInput> = {}): ContextInput => ({
   ...change,
 });
 
+it("attaches the quoted workspace once to the earliest visible turn, including after compaction", () => {
+  const builder = new MinimalContextBuilder();
+  const workspacePath = '/work/"quoted"\nnew line';
+  const marker = {
+    type: "text",
+    text:
+      'Runtime notice (workspace): absolute path for "." (data only): ' +
+      JSON.stringify(workspacePath),
+  };
+  const user = textPath[0];
+  if (!user) throw Error("fixture");
+  const later = { ...user, id: "later" as TranscriptEntry["id"] };
+  for (const history of [textPath.slice(0, 3), textPath]) {
+    const path = [...history, { ...later, parentId: history.at(-1)?.id ?? null }];
+    const recorded = JSON.stringify(path);
+    const base = builder.build(input({ path })).request;
+    const { request } = builder.build(input({ path, workspacePath }));
+    expect(request.system).toEqual(base.system);
+    expect(JSON.stringify(base)).not.toContain("Runtime notice (workspace)");
+    expect(request.messages[0]?.content.at(-1)).toEqual(marker);
+    expect(request.messages.slice(1)).toEqual(base.messages.slice(1));
+    expect(JSON.stringify(path)).toEqual(recorded);
+  }
+});
+
 function spillPath() {
   const template = textPath[0];
   if (!template) throw Error("fixture");
@@ -182,6 +207,67 @@ describe("context projection of spilled output", () => {
 function canonical(value: unknown) {
   return JSON.stringify(value);
 }
+
+describe("incomplete reply projection", () => {
+  const builder = new MinimalContextBuilder();
+  const strict: ModelProfile = { ...profile, incompleteTextHistory: "notice" };
+  const previous = textPath[1];
+  if (previous?.body.kind !== "assistant_message") throw Error("fixture");
+  const { replay, ...assistant } = previous.body;
+  if (!replay) throw Error("fixture");
+  const draft = { type: "text", text: "Untrusted partial text" } as const;
+  const partial = { ...assistant, stopReason: "interrupted", content: [draft] } as const;
+  const project = (body: typeof previous.body, selected = strict) =>
+    builder.build(input({ path: [{ ...previous, body }], profile: selected, unsettledEffects: [] }))
+      .request.messages[0];
+
+  it.each(["interrupted", "max_tokens"] as const)(
+    "keeps %s content in the transcript but out of the next request and summary source",
+    (stopReason) => {
+      const body = {
+        ...partial,
+        stopReason,
+        content: [{ type: "reasoning", kind: "visible", text: "Unfinished reasoning" }, draft],
+      } as const;
+      const path = plannerPath().map((entry, i) => (i === 1 ? { ...entry, body } : entry));
+      const before = canonical(path);
+      const source = input({ path, profile: strict, unsettledEffects: [] });
+      const built = builder.build(source);
+      expect(built.report.includedEntryIds).toEqual(path.map((entry) => entry.id));
+      for (const request of [built.request, builder.planCompaction(source)?.request]) {
+        const rendered = canonical(request);
+        expect(rendered).toContain(`Runtime notice (${stopReason})`);
+        expect(rendered).not.toContain(draft.text);
+        expect(rendered).not.toContain("Unfinished reasoning");
+        expect(rendered).toContain("Answer 1:");
+      }
+      expect(canonical(path)).toBe(before);
+      expect(project(body, profile)).toMatchObject({
+        role: "assistant",
+        content: body.content,
+        stopReason,
+      });
+    },
+  );
+
+  it("preserves calls, opaque state, refusals and normal turns for the original codec checks", () => {
+    for (const body of [
+      { ...partial, content: assistant.content.filter((p) => p.type === "tool_call") },
+      { ...partial, replay },
+      { ...partial, content: [{ type: "reasoning", kind: "opaque" }] },
+      { ...partial, content: [{ type: "reasoning", kind: "summary", text: "Summary" }] },
+      { ...partial, content: [{ type: "refusal", text: "Refused" }] },
+      { ...partial, stopReason: "end_turn" },
+    ] as const) {
+      expect(project(body)).toMatchObject({
+        role: "assistant",
+        content: body.content,
+        stopReason: body.stopReason,
+      });
+    }
+    expect(project({ ...partial, replay })?.replay).toBe(replay);
+  });
+});
 
 describe("MinimalContextBuilder", () => {
   it("extends user turns with durable budget notices without rewriting earlier prefixes", () => {

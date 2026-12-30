@@ -13,6 +13,7 @@ import {
 } from "../../src/contracts/index.ts";
 import { scriptedProfile, scriptedProvider } from "../../src/plugins/provider-scripted/index.ts";
 import { createRuntime, type Runtime } from "../../src/runtime/index.ts";
+import { checkResume } from "./resume.ts";
 
 const terminal = (
   stopReason: "end_turn" | "tool_use" | "max_tokens" = "end_turn",
@@ -207,6 +208,12 @@ export async function runLongSessionsEval(): Promise<void> {
     } finally {
       await runtime?.close();
       rmSync(directory, { recursive: true, force: true });
+    }
+  }
+  for (const provider of ["deepseek", "kimi"] as const) {
+    for (const cutoff of [false, true]) {
+      await checkResume(provider, cutoff);
+      results.push({ id: `${provider}-resume-after-${cutoff ? "cutoff" : "eof"}`, passed: true });
     }
   }
   mkdirSync("evals/results", { recursive: true });

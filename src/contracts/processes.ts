@@ -20,6 +20,8 @@ export interface PreparedProcess extends ProcessRequest {
 }
 
 export interface ProcessResult {
+  /** Positive evidence of foreground cancellation: signal exit, closed pipes and group gone. */
+  readonly stoppedGroup?: true;
   readonly termination:
     | "exited"
     | "cancelled"

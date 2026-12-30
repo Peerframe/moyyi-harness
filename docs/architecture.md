@@ -41,6 +41,15 @@ cli / bridge ───────┐   (bridge: the moyyi window, ADR 0056)
 | CLI | `src/cli` | Terminal client, in process or connected to the daemon |
 | Bridge | `src/bridge` | `moyyi-harness serve`: one conversation for the moyyi window as JSON lines over stdio ([ADR 0056](decisions/0056-window-bridge.md)) |
 
+The window may close tool use for a turn on an explicit approval refusal.
+[ADR 0060](decisions/0060-explicit-decline.md) covers queued calls, user steering and
+the answer-only response. [ADR 0061](decisions/0061-command-report.md) covers the
+narrow success case where one command receipt answers the entire request.
+[ADR 0062](decisions/0062-literal-command.md) limits the tools, command and workspace
+presentation on that path before approval. Other clients keep the existing approval behavior by default.
+[ADR 0063](decisions/0063-window-tool-catalog.md) describes how ordinary window tasks
+defer tools until a target can exist and keep the workspace path out of the shared system prefix.
+
 ### Runtime layout
 
 Runtime is one layer; its subfolders group the capabilities it owns so each concern has one place.
@@ -213,8 +222,9 @@ Protocol completion does not certify factual correctness or independently checke
 
 The DeepSeek adapter accepts a documented text/reasoning/function subset and delegates fixed-origin
 HTTP and credentials to runtime. Context includes the persisted assistant stop reason in the
-nonpersisted model port, so partial responses cannot masquerade as complete history. All actual
-visible reasoning is preserved, but complete turns need not produce it. Validated commentary and
+nonpersisted model port, so partial responses cannot masquerade as complete history. Complete turns preserve
+actual visible reasoning when present. Profiles may omit an incomplete text tail in favor
+of a notice as described in [ADR 0057](decisions/0057-incomplete-text-history.md). Validated commentary and
 final-answer annotations retain their text in the plaintext profile; response terminals govern tools.
 Optional model recording/replay lives in runtime; it captures canonical requests and common events,
 not HTTP credentials. It requires a sequential stream and exact request/profile match, with no live

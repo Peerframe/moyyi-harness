@@ -73,7 +73,10 @@ For runtime configuration, record/replay and owner smoke instructions see
 ## Model experience
 
 The adapter adds no prompt prose. It sends the context builder's system sections, ordered tools,
-full visible text/reasoning history and paired function calls/results to the Responses endpoint.
+complete visible text/reasoning turns and paired function calls/results to the Responses endpoint.
+The profile opts into a short deterministic notice in later requests for incomplete text or
+visible reasoning without tools or replay state. Earlier request prefixes remain intact.
+See [ADR 0057](../../../docs/decisions/0057-incomplete-text-history.md).
 It preserves every complete assistant turn's actual visible reasoning, including turns without
 tools. Each tool result begins with `Tool result status: <status>` and retains its original text
 parts. Unsupported history fails before transport. Partial or failed output cannot authorize a

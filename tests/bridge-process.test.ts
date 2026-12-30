@@ -51,6 +51,34 @@ async function* stream(request, signal) {
   if (signal.aborted) return yield { type: "error", error: { kind: "cancelled", message: "aborted", partialOutput: false, usage } };
   if (/balance/.test(said)) return yield { type: "error", error: { kind: "auth", message: "DeepSeek account balance is unavailable", partialOutput: false, usage } };
   if (/badkey/.test(said)) return yield { type: "error", error: { kind: "auth", message: "DeepSeek HTTP 401", partialOutput: false, usage } };
+  if (said.includes("literal catalog")) return yield* say(JSON.stringify({system:request.system,tools:request.tools}));
+  if (said.includes("mkdir intended")) {
+    if (!used && !said.includes("batch")) return yield* call("shell",{command:"mkdir intended; mkdir other"});
+    if (!used) {
+      for(const [index,command] of ["mkdir intended-batch","mkdir other"].entries()){
+        const id="multi_"+index;
+        yield { type:"part_completed",index,part:{type:"tool_call",callId:id,providerCallId:id,providerItemId:null,name:"shell",rawArguments:JSON.stringify({command}),argumentsSource:"verbatim"} };
+      }
+      return yield {type:"completed",stopReason:"tool_use",providerStopReason:null,usage};
+    }
+    if (used===1 || (used===2 && said.includes("batch"))) return yield* call("shell",{command:said.includes("batch")?"mkdir intended-batch":"mkdir intended"});
+    return yield* say(request.toolChoice ?? "auto");
+  }
+  if (said.includes("exit 7") && !used) return yield* call("shell",{command:"exit 7"});
+  if (said.includes("exit 7") || said.includes("list tools")) return yield* say(request.tools.map(t=>t.name).join(","));
+  if (said.includes("echo once") && !used) return yield* call("shell", {command:"echo once"});
+  if (said.includes("echo once") && used) return yield* call("shell", {command:"mkdir unexpected"});
+  if (said.includes("echo ok") && !used) return yield* call("shell", {command:"echo ok"});
+  if (said.includes("echo ok") || said.includes("also verify")) return yield* say(request.toolChoice ?? "auto");
+  if (/batch/.test(said) && !used) {
+    for (const [index, command] of ["mkdir first", "mkdir second"].entries()) {
+      const id = "batch_" + index;
+      yield { type: "part_completed", index, part: { type: "tool_call", callId: id, providerCallId: id, providerItemId: null, name: "shell", rawArguments: JSON.stringify({command}), argumentsSource: "verbatim" } };
+    }
+    return yield { type: "completed", stopReason: "tool_use", providerStopReason: null, usage };
+  }
+  if (/violate/.test(said) && used) return yield* call("shell", { command: "mkdir third" });
+  if (/batch|choice/.test(said) && used) return yield* say((request.toolChoice ?? "auto") + ":" + used);
   if (/loop/.test(said) && !request.toolChoice) return yield* call("list", { path: "." });
   if (/create/.test(said) && !used) return yield* call("create", { path: "made.txt", text: "one\\n" });
   if (/shell/.test(said) && !used) return yield* call("shell", { command: "echo hi > shell.txt && cat shell.txt" });
@@ -130,6 +158,30 @@ describe.concurrent("window bridge", slow, () => {
     expect(await b.close()).toBe(0);
   });
 
+  it("offers undo after a successful write and still respects the resumed permission", async () => {
+    const { home, workspace } = setup();
+    const b = open(home);
+    b.send({ type: "start", workspace, permission: "work", text: "tools" });
+    const { session } = await b.until("ready");
+    await b.until("done");
+    const offered = b.text().split(",");
+    expect(offered).toEqual(expect.arrayContaining(["read", "search", "create", "edit", "shell"]));
+    for (const name of ["undo", "shell_stop", "shell_output", "read_tool_output"])
+      expect(offered).not.toContain(name);
+    b.send({ type: "say", text: "create" });
+    const ask = await b.until("ask");
+    b.send({ type: "answer", id: ask.id, allow: true });
+    expect(await b.until("done", 2)).toMatchObject({ outcome: "completed" });
+    await b.close();
+    for (const permission of ["work", "view"] as const) {
+      const next = open(home);
+      next.send({ type: "start", workspace, permission, text: "tools", resume: session });
+      expect(await next.until("done")).toMatchObject({ outcome: "completed" });
+      expect(next.text().split(",").includes("undo")).toBe(permission === "work");
+      await next.close();
+    }
+  });
+
   it("does not run a refused command, and runs an allowed one in the workspace", async () => {
     const { home, workspace } = setup();
     for (const allow of [false, true]) {
@@ -143,6 +195,152 @@ describe.concurrent("window bridge", slow, () => {
       expect(existsSync(join(workspace, "shell.txt"))).toBe(allow);
       await b.close();
     }
+  });
+
+  it.each([false, true])(
+    "closes the rest of the batch on explicit decline (violation %s)",
+    async (violate) => {
+      const { home, workspace } = setup();
+      const b = open(home);
+      b.send({
+        type: "start",
+        workspace,
+        permission: "work",
+        text: violate ? "batch violate" : "batch",
+      });
+      const ask = await b.until("ask");
+      b.send({ type: "answer", id: ask.id, allow: false, finish: true });
+      const done = await b.until("done");
+      expect(b.seen.filter((m) => m.type === "ask")).toHaveLength(1);
+      expect(b.seen.filter((m) => m.type === "result").map((m) => m.status)).toEqual(
+        violate ? ["denied", "denied", "denied"] : ["denied", "denied"],
+      );
+      expect(b.seen.filter((m) => m.type === "dispatch")).toHaveLength(2);
+      if (violate) {
+        expect(done.outcome).toBe("failed");
+        expect(done.code).not.toBe("limit");
+      } else {
+        expect(done.outcome).toBe("completed");
+        expect(b.text()).toBe("none:2");
+      }
+      expect(readdirSync(workspace)).toEqual(["README.md"]);
+      await b.close();
+    },
+  );
+
+  it.each([
+    ["@Harness 请执行以下命令，简短说明结果。", false, "none"],
+    ["请执行以下命令，再检查实际效果。", false, "auto"],
+    ["请执行以下命令，简短说明结果。", true, "auto"],
+  ] as const)(
+    "finishes only an exact, unsteered request (%s, steering %s)",
+    async (header, steer, choice) => {
+      const { home, workspace } = setup();
+      const b = open(home);
+      b.send({ type: "start", workspace, permission: "work", text: `${header}\necho ok` });
+      const ask = await b.until("ask");
+      if (steer) b.send({ type: "say", text: "also verify" });
+      b.send({ type: "answer", id: ask.id, allow: true });
+      expect(await b.until("done")).toMatchObject({ outcome: "completed" });
+      expect(b.text()).toBe(choice);
+      expect(b.seen.filter((m) => m.type === "ask")).toHaveLength(1);
+      await b.close();
+    },
+  );
+
+  it.each([false, true])(
+    "rejects altered calls before approval and then accepts a correction (batch %s)",
+    async (batch) => {
+      const { home, workspace } = setup();
+      const b = open(home);
+      const command = batch ? "mkdir intended-batch" : "mkdir intended";
+      b.send({ type: "start", workspace, permission: "work", text: `@Harness Run:\n${command}` });
+      const ask = await b.until("ask");
+      expect(ask.detail.command).toBe(command);
+      expect(b.seen.filter((m) => m.type === "result").map((m) => m.status)).toEqual(
+        batch ? ["failed", "failed"] : ["failed"],
+      );
+      expect(readdirSync(workspace)).toEqual(["README.md"]);
+      b.send({ type: "answer", id: ask.id, allow: true });
+      expect(await b.until("done")).toMatchObject({ outcome: "completed" });
+      expect(b.seen.filter((m) => m.type === "ask")).toHaveLength(1);
+      expect(b.seen.filter((m) => m.type === "dispatch")).toHaveLength(3);
+      expect(b.text()).toBe("none");
+      expect(readdirSync(workspace).sort()).toEqual([
+        "README.md",
+        batch ? "intended-batch" : "intended",
+      ]);
+      await b.close();
+    },
+  );
+
+  it("reuses a stable shell catalog across fresh roots without widening view access", async () => {
+    const catalogs = [];
+    for (const permission of ["work", "work", "view"] as const) {
+      const { home, workspace } = setup();
+      const b = open(home);
+      b.send({ type: "start", workspace, permission, text: "@Harness Run:\necho literal catalog" });
+      await b.until("done");
+      const names = JSON.parse(b.text()).tools.map((t: { name: string }) => t.name);
+      if (permission === "view") {
+        expect(names).not.toContain("shell");
+        expect(b.text()).toContain(workspace);
+      } else {
+        expect(names).toEqual(["shell"]);
+        expect(b.text()).not.toContain(workspace);
+        expect(b.text()).toContain("Workspace: .");
+        catalogs.push(b.text());
+      }
+      await b.close();
+    }
+    expect(catalogs[0]).toBe(catalogs[1]);
+  });
+
+  it("permits inspection after a failed process and restores the full view after new input", async () => {
+    const { home, workspace } = setup();
+    const b = open(home);
+    b.send({ type: "start", workspace, permission: "work", text: "Run:\nexit 7" });
+    const ask = await b.until("ask");
+    b.send({ type: "answer", id: ask.id, allow: true });
+    expect(await b.until("done")).toMatchObject({ outcome: "completed" });
+    const previous = b.text();
+    expect(previous).toContain("list");
+    expect(previous.split(",")).not.toContain("shell");
+    expect(previous).not.toContain("create");
+    b.send({ type: "say", text: "list tools" });
+    await b.until("done", 2);
+    expect(b.text().slice(previous.length).split(",")).toContain("shell");
+    await b.close();
+  });
+
+  it("pairs but never runs a tool requested after a successful command report", async () => {
+    const { home, workspace } = setup();
+    const b = open(home);
+    b.send({ type: "start", workspace, permission: "work", text: "Run this command:\necho once" });
+    const ask = await b.until("ask");
+    b.send({ type: "answer", id: ask.id, allow: true });
+    const done = await b.until("done");
+    expect(done.outcome).toBe("failed");
+    expect(done.code).not.toBe("limit");
+    expect(b.seen.filter((m) => m.type === "ask")).toHaveLength(1);
+    expect(b.seen.filter((m) => m.type === "dispatch")).toHaveLength(2);
+    expect(b.seen.filter((m) => m.type === "result").map((m) => m.status)).toEqual([
+      "succeeded",
+      "denied",
+    ]);
+    expect(existsSync(join(workspace, "unexpected"))).toBe(false);
+    await b.close();
+  });
+
+  it("keeps tools for a non-final refusal", async () => {
+    const { home, workspace } = setup();
+    const b = open(home);
+    b.send({ type: "start", workspace, permission: "work", text: "shell choice" });
+    const ask = await b.until("ask");
+    b.send({ type: "answer", id: ask.id, allow: false });
+    expect(await b.until("done")).toMatchObject({ outcome: "completed" });
+    expect(b.text()).toBe("auto:1");
+    await b.close();
   });
 
   it("denies writes and commands in view without asking", async () => {
@@ -255,6 +453,8 @@ describe.concurrent("window bridge", slow, () => {
     b.send({ type: "start", workspace, permission: "view", text: "system", note: "WINDOW NOTE" });
     await b.until("done");
     expect(b.text()).toContain("WINDOW NOTE");
+    expect(b.text()).toContain("Workspace: .");
+    expect(b.text()).not.toContain(workspace);
     await b.close();
   });
 
@@ -289,6 +489,8 @@ describe("window messages", () => {
       "null",
       '{"type":"grant"}',
       '{"type":"answer","id":"a","allow":"yes"}',
+      '{"type":"answer","id":"a","allow":true,"finish":true}',
+      '{"type":"answer","id":"a","allow":false,"finish":"true"}',
       JSON.stringify({ ...start, permission: "root" }),
       JSON.stringify({ ...start, tools: { command: "x", args: [1] } }),
       JSON.stringify({ ...start, tools: null }),

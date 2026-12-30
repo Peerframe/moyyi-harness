@@ -45,6 +45,12 @@ describe("request phase plan", () => {
     ]);
   });
 
+  it("can close tools early without spending the remaining budget", () => {
+    const plan = planRequest({ ...base, requests: 1, answerOnly: true });
+    expect(plan).toEqual({ remaining: 3, finalRequest: true });
+    expect(requestBudgetNotice(plan, 4)).toContain("New tool calls are disabled");
+  });
+
   it("ignores draft and deadline signals unless evidence answer is enabled", () => {
     expect(planRequest({ ...base, draftReady: true, investigationExpired: true })).toEqual({
       remaining: 4,

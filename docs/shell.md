@@ -43,6 +43,8 @@ or undo; the new CLI shell grant always selects `read-only`.
 
 Arguments are `command`, optional workspace-relative `cwd` (default `.`), and `timeoutMs`
 (default 30,000, maximum 120,000). The runtime also enforces the enclosing run deadline.
+Omit `cwd` at the workspace root. An exact copy of the session workspace root is treated as
+`.` before approval. All other absolute paths and parent components remain invalid.
 No interactive stdin, persistent terminal or background-service API is provided.
 
 The tool description reports the host's captured command configuration, workspace access mode
@@ -118,8 +120,10 @@ undo or transaction; the phase 2 file tools remain the snapshot-backed route.
 Output from stdout/stderr shares a hard byte budget. Exhaustion terminates the group instead
 of spooling unlimited output. Timeout, cancellation and permission revocation send TERM, then
 KILL after a short grace period. Normal exit also cleans up the owned group. Inherited pipes have
-a bounded wait. Interrupted/uncertain effects become `unknown`, stop the run and retain the lease;
-restart does not rerun them. Inspect the workspace before deciding how to proceed.
+a bounded wait. For an explicit foreground cancellation, signal exit, closed pipes and a
+confirmed absent group constitute evidence of command failure. This releases the lease but
+does not certify any file changes. Other uncertain outcomes (including timeouts) remain
+`unknown`, stop the run and retain the lease. Restart does not rerun them. Inspect the workspace before deciding how to proceed.
 
 On macOS, deliberately detached descendants and immediate cleanup after host SIGKILL are not
 promised. Their file/network sandbox is independent of process-group membership. Linux's PID
@@ -138,8 +142,9 @@ select public binaries/libraries, not directories containing user secrets.
 npm run eval:shell
 ```
 
-Eight scripted scenarios run the real runtime, SQLite, shell and OS boundary on disposable files.
-They check approved task effects, denial, read-only defaults, secret/outside protection, timeout
+Nine scripted scenarios run the real runtime, SQLite, shell and OS boundary on disposable files.
+They check approved task effects, denial (including the exact workspace as cwd), read-only
+defaults, secret/outside protection, timeout
 and output flood, plus a readonly Node heredoc calculation whose exact output reaches the next
 model request. No private evals or model calls are loaded. Unit/integration suites cover the
 remaining lifecycle and recovery cases. See [comparison protocol](research/harness-comparison.md)

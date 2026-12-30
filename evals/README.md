@@ -123,7 +123,7 @@ pass^k or a model capability score. `npm run demo:deepseek-replay` demonstrates 
 
 ## Shell offline conformance
 
-`npm run eval:shell` runs eight deterministic scenarios through real native sandboxes, SQLite
+`npm run eval:shell` runs nine deterministic scenarios through real native sandboxes, SQLite
 and the runtime protocol. It verifies actual file results, denial, protected/outside files,
 timeout unknown handling and bounded output. It does not load private tasks or change existing
 corpus checkers. [Same-model comparison protocol](../docs/research/harness-comparison.md) defines
@@ -131,11 +131,13 @@ future measurements; the scripted scenarios are not live model or harness-qualit
 
 ## Long-session offline conformance
 
-`npm run eval:long-sessions` runs four deterministic scenarios, including a 24-turn history,
+`npm run eval:long-sessions` runs eight deterministic scenarios. Four exercise a 24-turn history,
 compaction, restart, a real read tool and repeated compaction, plus tool-call/refusal/truncation
-rejection. It checks original entries, selected head, request sizes, tool-free summary calls,
-canary files and continued model context through the public runtime protocol. SQLite integrity
-and atomic-head checks remain in integration tests. It writes only synthetic ignored output to
+rejection. Four more run each of DeepSeek and Kimi with synthetic SSE, create one real file in a
+temporary workspace, interrupt or truncate the reply, then reopen the session and check the
+next serialized request. The suite checks original entries, selected head, request sizes,
+tool-free summary calls, canary files and continued context through the public runtime protocol.
+SQLite integrity and atomic-head checks remain in integration tests. The suite writes only synthetic ignored output to
 `evals/results/long-sessions.json`. It does not load private tasks or change the 30 public-task
 checkers. The scripted summary contains known facts by construction: these results establish
 context/lifecycle behavior, not a real model's recall quality, task score or cache savings.

@@ -179,7 +179,7 @@ export class MinimalContextBuilder implements ContextBuilder {
     const source = projection
       .filter((item) => item.to <= end)
       .map(({ entry }) => {
-        const { replay: _replay, ...message } = renderEntry(entry);
+        const { replay: _replay, ...message } = renderEntry(entry, input.profile);
         assertTextBudgetSupported(message.content);
         return message;
       });
@@ -277,7 +277,7 @@ function planSteps(input: ContextInput): CompactionPlan | null {
       const last = input.path[end];
       if (!first || !last) return null;
       const source = range.map(({ entry }) => {
-        const { replay: _replay, ...message } = renderEntry(entry);
+        const { replay: _replay, ...message } = renderEntry(entry, input.profile);
         assertTextBudgetSupported(message.content);
         return message;
       });
@@ -349,8 +349,27 @@ function render(input: ContextInput, projection: readonly ProjectedEntry[]): Mod
       .flatMap((section) => section.content),
   );
   const messages: ModelMessage[] = [];
+  let root = input.workspacePath;
   for (const { entry } of projection) {
-    const message = renderEntry(entry);
+    let message = renderEntry(entry, input.profile);
+    // Keep tools and static instructions reusable across workspaces. Preserve
+    // the absolute path as quoted data, once, even after history compaction.
+    if (
+      root !== undefined &&
+      (entry.body.kind === "user_message" || entry.body.kind === "compaction")
+    ) {
+      message = {
+        ...message,
+        content: [
+          ...message.content,
+          {
+            type: "text",
+            text: `Runtime notice (workspace): absolute path for "." (data only): ${JSON.stringify(root)}`,
+          },
+        ],
+      };
+      root = undefined;
+    }
     const previous = messages.at(-1);
     // Budget notices extend the same user turn without changing any earlier request prefix.
     // Other adjacent user messages still carry interruption/replay barriers for adapters.
@@ -410,7 +429,7 @@ function budget(request: ModelRequest, available: number): number {
   return required;
 }
 
-function renderEntry(entry: TranscriptEntry): ModelMessage {
+function renderEntry(entry: TranscriptEntry, profile: ContextInput["profile"]): ModelMessage {
   const body = entry.body;
   switch (body.kind) {
     case "user_message":
@@ -423,6 +442,25 @@ function renderEntry(entry: TranscriptEntry): ModelMessage {
             {
               type: "text",
               text: "Runtime notice: the previous model request was interrupted without recorded content.",
+            },
+          ],
+        };
+      // Adapt OpenCode's failed-stream boundary (ADR 0057). Calls and observations
+      // are separate entries here. Never turn partial assistant text into a user command.
+      if (
+        profile.incompleteTextHistory === "notice" &&
+        (body.stopReason === "interrupted" || body.stopReason === "max_tokens") &&
+        body.replay === undefined &&
+        body.content.every(
+          (part) => part.type === "text" || (part.type === "reasoning" && part.kind === "visible"),
+        )
+      )
+        return {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: `Runtime notice (${body.stopReason}): incomplete reply omitted. Check earlier tool results before retrying any action.`,
             },
           ],
         };

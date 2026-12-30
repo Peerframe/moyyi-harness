@@ -41,6 +41,8 @@ export interface ExecutionHost {
   readonly signal: AbortSignal;
   /** Stops new work without cancelling an execution whose effects still need settlement. */
   readonly admissionSignal?: AbortSignal;
+  /** Set only by a validated, explicit decision to close the current batch. */
+  readonly declined?: () => boolean;
   readonly tools: readonly ToolDefinition[];
   readonly policy: PermissionPolicy;
   readonly validator: ArgumentValidator;
@@ -384,6 +386,12 @@ async function executeCallBody(call: ToolCallPart, host: ExecutionHost): Promise
   function stopped(): Stop | undefined {
     if (host.signal.aborted || host.admissionSignal?.aborted)
       return { status: "cancelled", message: "Cancelled before execution; nothing executed." };
+    if (host.declined?.())
+      return {
+        status: "denied",
+        message:
+          "The user declined approval. This call did not run. Do not retry or work around the refusal.",
+      };
     const read = preparePolicy();
     if (read.kind !== "allow")
       return {

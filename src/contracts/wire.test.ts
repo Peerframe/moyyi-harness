@@ -22,6 +22,7 @@ const valid: unknown[] = [
   { type: "run.steer", runId: "run_1", input: [{ type: "text", text: "Also check tests" }] },
   { type: "run.cancel", runId: "run_1" },
   { type: "approval.respond", effectId: "effect_1", digest: "sha256:ab", decision: "deny" },
+  { type: "approval.respond", effectId: "e", digest: "d", decision: "deny", finish: true },
 ];
 
 describe("client command validation", () => {
@@ -33,6 +34,14 @@ describe("client command validation", () => {
 
   it.each([
     [null, "Unknown command type"],
+    [
+      { type: "approval.respond", effectId: "e", digest: "d", decision: "approve", finish: true },
+      "Only a decline",
+    ],
+    [
+      { type: "approval.respond", effectId: "e", digest: "d", decision: "deny", finish: "yes" },
+      "Only a decline",
+    ],
     [{ type: "session.delete", sessionId: "s" }, "Unknown command type"],
     [{ type: "run.cancel", runId: "r", grant: "write" }, "unexpected field"],
     [JSON.parse('{"type":"run.cancel","runId":"r","__proto__":{"x":1}}'), "unexpected field"],

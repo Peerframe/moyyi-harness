@@ -3,6 +3,10 @@
  * stdin/stdout, one process per turn. It carries only what the window shows or decides; the
  * client protocol in src/contracts stays the full interface.
  */
+
+import type { WorkspaceSnapshot } from "../contracts/index.ts";
+import type { BridgeUsage } from "./meter.ts";
+
 export type WindowPermission = "view" | "work" | "free";
 
 export type WindowMessage =
@@ -13,16 +17,31 @@ export type WindowMessage =
       readonly text: string;
       /** Session key from an earlier `ready`. A missing or moved session ends with `lost`. */
       readonly resume?: string;
+      /** Remaining requests under the window's explicit authorization. */
+      readonly remaining?: number;
       /** Window-authored guidance, added to the system context. */
       readonly note?: string;
       /** The window's own tool server for this turn; the window asks before risky calls itself. */
       readonly tools?: { readonly command: string; readonly args: readonly string[] };
     }
   | { readonly type: "say"; readonly text: string }
-  | { readonly type: "answer"; readonly id: string; readonly allow: boolean }
+  | {
+      readonly type: "answer";
+      readonly id: string;
+      readonly allow: boolean;
+      readonly finish?: true;
+    }
   | { readonly type: "stop" };
 
-export type FailureCode = "setup" | "lost" | "auth" | "balance" | "busy" | "limit" | "other";
+export type FailureCode =
+  | "setup"
+  | "lost"
+  | "auth"
+  | "balance"
+  | "busy"
+  | "limit"
+  | "unsettled"
+  | "other";
 
 export type BridgeMessage =
   | {
@@ -40,6 +59,10 @@ export type BridgeMessage =
       readonly type: "result";
       readonly id: string;
       readonly status: string;
+      readonly snapshot?: Omit<WorkspaceSnapshot, "beforeBlob" | "workspaceRoot"> & {
+        readonly beforeIdentity: readonly [number, number] | null;
+        readonly afterIdentity: readonly [number, number] | null;
+      };
       readonly text: string;
     }
   | {
@@ -51,12 +74,8 @@ export type BridgeMessage =
       readonly detail: Readonly<Record<string, unknown>>;
     }
   | { readonly type: "unask"; readonly id: string }
-  | {
-      readonly type: "usage";
-      readonly requests: number;
-      readonly inputTokens: number;
-      readonly outputTokens: number;
-    }
+  | ({ readonly type: "usage" } & BridgeUsage)
+  | { readonly type: "dispatch"; readonly requests: number }
   | {
       readonly type: "done";
       /** How many `say` messages this end accounts for; a larger sent count means more follows. */
@@ -81,13 +100,23 @@ export function parseWindowMessage(line: string): WindowMessage | null {
   if (m.type === "stop") return { type: "stop" };
   if (m.type === "say") return isText(m.text) ? { type: "say", text: m.text } : null;
   if (m.type === "answer")
-    return isText(m.id) && typeof m.allow === "boolean"
-      ? { type: "answer", id: m.id, allow: m.allow }
+    return isText(m.id) &&
+      typeof m.allow === "boolean" &&
+      (m.finish === undefined || (m.finish === true && !m.allow))
+      ? { type: "answer", id: m.id, allow: m.allow, ...(m.finish ? { finish: true as const } : {}) }
       : null;
   if (m.type !== "start") return null;
   const permission = (["view", "work", "free"] as const).find((p) => p === m.permission);
   if (!permission || !isText(m.workspace) || !isText(m.text)) return null;
   if (m.resume !== undefined && !isText(m.resume)) return null;
+  if (
+    m.remaining !== undefined &&
+    (typeof m.remaining !== "number" ||
+      !Number.isSafeInteger(m.remaining) ||
+      m.remaining < 1 ||
+      m.remaining > 500)
+  )
+    return null;
   if (m.note !== undefined && !isText(m.note)) return null;
   let tools: { command: string; args: string[] } | undefined;
   if (m.tools !== undefined) {
@@ -101,6 +130,7 @@ export function parseWindowMessage(line: string): WindowMessage | null {
     permission,
     text: m.text,
     ...(m.resume === undefined ? {} : { resume: m.resume }),
+    ...(m.remaining === undefined ? {} : { remaining: m.remaining }),
     ...(m.note === undefined ? {} : { note: m.note }),
     ...(tools ? { tools } : {}),
   };

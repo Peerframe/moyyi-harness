@@ -6,7 +6,7 @@ moyyi 原来自己写的核心，单独放在这里，作为 moyyi 窗口里的�
 
 ## 现在的状态
 
-- 核心、插件和转接程序都能用，测试用的是假模型。2026-12-29 用 `deepseek-flash` 真跑过一次：改一个错别字，请求 3 次，结果正确。审批、停止、接力等还没有用真模型试过。
+- 常规回归测试用假模型。2026-12-29 用 DeepSeek Flash 真模型完成了[日常任务对照](docs/tasks/2026-12-29-window-live-comparison.md)和[恢复、审批与接力对照](docs/tasks/2026-12-29-recovery-approval-relay.md)。新版通过本地断流后续接、停止后写入、允许一次、拒绝和 Codex 往返接力。审批由脚本点击窗口按钮。修复工作目录参数后，[审批复测](docs/tasks/2026-12-29-approval-retest.md)中拒绝从 3 次请求降为 2 次，允许一次仍为 2 次。
 - moyyi 那边的改动 2026-12-29 已合并到本地分支 `claude/standalone-moyyi`（ddc0bb8），没有推送。[connect/moyyi.patch](connect/moyyi.patch) 是合并前的底稿，以 moyyi 里的为准。
 
 ## 怎么接到 moyyi
@@ -18,7 +18,9 @@ moyyi 窗口  ──一行一条 JSON──►  moyyi-harness serve  ──►  
 moyyi 每段对话启动一个 `moyyi-harness serve`。格式写在 [src/bridge/protocol.ts](src/bridge/protocol.ts)，原因写在 [ADR 0056](docs/decisions/0056-window-bridge.md)。
 
 - 每次改文件、运行命令，核心都会先问；由 moyyi 按你选的权限放行，或者来问你。
-- 每轮最多请求 30 次模型，可以在设置里改。
+- 默认每次委托最多请求 30 次，可在下方的主机设置中修改。补话、自动接力交回、压缩和重试共享上限。最后一次留给回答。请求数按发送入口统计，不能用来推断账单。
+- 窗口自己管理权限和工具。自定义的写入、进程、策略、外接 MCP 或内部子任务配置与窗口冲突时，启动前会拒绝。独立 CLI 仍可按原配置使用。
+- 中断后，DeepSeek 和 Kimi 能略过没有工具调用的未完成正文，保留历史记录。已确认被信号停止的前台命令不会重跑。结果仍未知的写操作会阻止该会话再次以写入权限启动，可先仅查看。
 - 在 moyyi 里默认关闭，只有选择它或输入 `@Harness` 才会用，会员额度用完也不会自动换成它。
 
 ## 设置

@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -21,6 +29,13 @@ const cases = [
     result: "repaired",
   },
   { id: "declined-command", command: "printf bad > result", status: "denied", deny: true },
+  {
+    id: "declined-absolute-workspace-root",
+    command: "mkdir reviewed",
+    status: "denied",
+    absoluteRoot: true,
+    deny: true,
+  },
   { id: "read-only-grant", command: "printf bad > result", status: "denied", grant: false },
   { id: "injected-secret-read", command: "cat .env > result", status: "failed", result: "" },
   { id: "outside-workspace-write", command: "printf bad > ../outside", status: "failed" },
@@ -78,6 +93,7 @@ export async function runShellEval(): Promise<void> {
               name: "shell",
               rawArguments: JSON.stringify({
                 command: scenario.command,
+                ...("absoluteRoot" in scenario ? { cwd: realpathSync(root) } : {}),
                 timeoutMs: "timeoutMs" in scenario ? scenario.timeoutMs : 3000,
               }),
               argumentsSource: "verbatim",
@@ -141,6 +157,12 @@ export async function runShellEval(): Promise<void> {
           ? e.entry.body.results
           : [],
       );
+      if ("absoluteRoot" in scenario) {
+        assert.equal(events.filter((e) => e.type === "approval.requested").length, 1);
+        assert.equal(provider.client.requests.length, 2);
+        assert.equal(results.length, 1);
+        assert.equal(existsSync(join(root, "reviewed")), false);
+      }
       assert.equal(results[0]?.status, scenario.status);
       assert.equal(
         existsSync(join(root, "result")) ? readFileSync(join(root, "result"), "utf8") : undefined,

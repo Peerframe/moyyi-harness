@@ -45,6 +45,7 @@ export class BackgroundProcesses implements BackgroundProcessAccessFactory {
   readonly #entries = new Map<string, Entry>();
   #next = 1;
   #closed = false;
+  #uncertain = false;
 
   get running(): number {
     return [...this.#entries.values()].filter((entry) => entry.state === "running").length;
@@ -148,7 +149,8 @@ export class BackgroundProcesses implements BackgroundProcessAccessFactory {
       if (exited && closed && !alive()) finish();
       else if (age >= STOP_DEADLINE_MS) {
         signal("SIGKILL");
-        if (!exited) entry.state = "unknown";
+        this.#uncertain = true;
+        entry.state = "unknown";
         finish();
       }
     }, POLL_MS);
@@ -206,6 +208,7 @@ export class BackgroundProcesses implements BackgroundProcessAccessFactory {
     const entries = [...this.#entries.values()];
     for (const entry of entries) entry.stop("stopped");
     await Promise.all(entries.map((entry) => entry.done));
+    if (this.#uncertain) throw Error("Unable to confirm background process cleanup");
   }
 
   #prune(): void {

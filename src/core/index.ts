@@ -46,7 +46,7 @@ import {
   type WorkspaceProcessesFactory,
   type WorkspaceWritesFactory,
 } from "../contracts/index.ts";
-import { type ExecutionHost, executeCalls } from "./executor.ts";
+import { boundOutput, type ExecutionHost, executeCalls } from "./executor.ts";
 import { recoverSession } from "./recovery.ts";
 import {
   answerState,
@@ -86,6 +86,7 @@ export interface CoreDeps {
     workspaceRoot: string,
     signal: AbortSignal,
     sessionId: SessionId,
+    relativeRoot?: boolean,
   ) => Promise<readonly ContextSection[]>;
   readonly limits?: Partial<RunLimits>;
   /** Experimental fresh-session evidence-only final answer; shares the existing run budget. */
@@ -98,6 +99,23 @@ export interface CoreDeps {
    * unchanged and the turn proceeds; a storage failure while publishing fails the turn.
    */
   readonly autoCompactRatio?: number;
+  /** Tighter owner allowance across consecutive runs, fixed at run admission. */
+  readonly remainingRequests?: () => number;
+  /** Host may defer tools and shorten their descriptions, never grant tools or change schemas. */
+  readonly toolCatalog?: (snapshot: SessionSnapshot) => {
+    readonly deferred: ReadonlySet<string>;
+    readonly descriptions: ReadonlyMap<string, string>;
+  };
+  /** A trusted host may narrow an unsteered run to one existing tool and one action. */
+  readonly singleTool?: () =>
+    | {
+        readonly name: string;
+        readonly instruction: string;
+        readonly correction: string;
+        accepts(call: ToolCallPart): boolean;
+        completed(call: ToolCallPart, result: ToolResultPart): boolean;
+      }
+    | undefined;
   /** Opt-in: ask the answer-only request to account for every user requirement. */
   readonly finalAccounting?: boolean;
   /** Acknowledge model recording/transport cleanup before the independent answer phase. */
@@ -131,11 +149,14 @@ interface Running {
   done: Promise<void>;
   deadlineExpired: boolean;
   requests: number;
+  readonly requestLimit: number;
   /** Request count at the last in-turn step compaction attempt, so it never repeats at once. */
   stepCompactionAt?: number;
   leased: boolean;
   finishing: boolean;
   steeringRevision: number;
+  /** The steering revision at which the user explicitly declined further tool use. */
+  declinedAt?: number;
   pendingSteering: number;
   stopTimer: () => void;
   startedAt: number;
@@ -217,7 +238,11 @@ export class AgentCore {
         }
         case "session.load": {
           const snapshot = await this.#session(command.sessionId);
-          this.#emit({ type: "session.ready", sessionId: snapshot.sessionId });
+          this.#emit({
+            type: "session.ready",
+            sessionId: snapshot.sessionId,
+            ...(snapshot.leases.length ? { unsettledWorkspace: true as const } : {}),
+          });
           for (const entry of snapshot.entries) this.#emit({ type: "entry.appended", entry });
           break;
         }
@@ -261,6 +286,14 @@ export class AgentCore {
           }
           if (command.decision !== "approve" && command.decision !== "deny")
             throw new Error("Invalid approval decision");
+          if (command.finish !== undefined) {
+            if (command.finish !== true || command.decision !== "deny")
+              throw new Error("Only a decline may finish tool use");
+            pending.run.declinedAt = pending.run.steeringRevision;
+            // Release other outstanding asks from parallel calls on this run only.
+            for (const ask of this.#approvals.values())
+              if (ask.run === pending.run && ask !== pending) ask.resolve(false);
+          }
           pending.resolve(command.decision === "approve");
           break;
         }
@@ -316,7 +349,14 @@ export class AgentCore {
         throw new Error("Session requires startup recovery");
       if (this.#closed) throw new Error("Runtime is closing");
       const id = this.#deps.ids.next("run") as RunId;
+      const requestLimit = Math.min(
+        this.#limits.maxModelRequests,
+        this.#deps.remainingRequests?.() ?? this.#limits.maxModelRequests,
+      );
+      if (!Number.isSafeInteger(requestLimit) || requestLimit < 1)
+        throw Error("No remaining request budget");
       const run: Running = {
+        requestLimit,
         kind: compact ? "compaction" : "conversation",
         id,
         sessionId,
@@ -499,9 +539,15 @@ export class AgentCore {
     };
   }
 
-  async #collect(run: Running, signal = run.controller.signal): Promise<readonly ContextSection[]> {
+  async #collect(
+    run: Running,
+    signal = run.controller.signal,
+    relativeRoot = false,
+  ): Promise<readonly ContextSection[]> {
     try {
-      return (await this.#deps.collect?.(run.workspaceRoot, signal, run.sessionId)) ?? [];
+      return (
+        (await this.#deps.collect?.(run.workspaceRoot, signal, run.sessionId, relativeRoot)) ?? []
+      );
     } catch (error) {
       if (run.controller.signal.aborted) return [];
       if (signal.aborted && error instanceof Error && error.name === "AbortError") return [];
@@ -576,7 +622,7 @@ export class AgentCore {
     // Evidence answers refuse compacted history, so they never compact automatically.
     if (ratio === undefined || this.#deps.evidenceAnswer) return undefined;
     // The summary must leave at least one request for the turn itself.
-    if (this.#limits.maxModelRequests - run.requests < 2) return undefined;
+    if (run.requestLimit - run.requests < 2) return undefined;
     const snapshot = await this.#session(run.sessionId);
     const plan = this.#deps.context.planCompaction?.({
       path: pathToHead(snapshot),
@@ -663,7 +709,7 @@ export class AgentCore {
       );
     const rendered = await this.#recordRequest(plan.request, "moyyi-compaction-v1");
     if (run.controller.signal.aborted) return { kind: "cancelled" };
-    if (run.requests >= this.#limits.maxModelRequests)
+    if (run.requests >= run.requestLimit)
       return { kind: "budget_exhausted", budget: "model_requests" };
     run.requests++;
     const response = await consumeResponse(
@@ -781,24 +827,36 @@ export class AgentCore {
     let draftReady = false;
     let lastResponse: Response | undefined;
     let investigationSettled = false;
+    // Snapshot the host's constraint once. Only narrow a tool already available
+    // under the active policy. Fresh steering is handled on a new request.
+    const intent = this.#deps.evidenceAnswer ? undefined : this.#deps.singleTool?.();
+    const selected = intent && this.#deps.tools.find((tool) => tool.name === intent.name);
+    const scoped =
+      intent && selected
+        ? {
+            ...intent,
+            tools: [{ ...selected, description: `${intent.instruction} ${selected.description}` }],
+          }
+        : undefined;
+    let satisfied = false;
     while (!run.controller.signal.aborted) {
-      if (run.requests >= this.#limits.maxModelRequests) {
+      if (run.requests >= run.requestLimit) {
         run.finishing = true;
         return { kind: "budget_exhausted", budget: "model_requests" };
       }
       await run.queue;
-      if (!draftReady && !run.investigation?.expired) {
-        const stop = await this.#autoCompactSteps(
-          run,
-          this.#limits.maxModelRequests - run.requests,
-        );
+      const declined = run.declinedAt === run.steeringRevision;
+      const answerOnly = declined || (satisfied && run.steeringRevision === 0);
+      if (!answerOnly && !draftReady && !run.investigation?.expired) {
+        const stop = await this.#autoCompactSteps(run, run.requestLimit - run.requests);
         if (stop) return stop;
         if (run.controller.signal.aborted) break;
       }
       const plan = planRequest({
-        maxModelRequests: this.#limits.maxModelRequests,
+        maxModelRequests: run.requestLimit,
         requests: run.requests,
         evidenceAnswerEnabled: this.#deps.evidenceAnswer === true,
+        answerOnly,
         draftReady,
         investigationExpired: run.investigation?.expired === true,
       });
@@ -825,29 +883,41 @@ export class AgentCore {
       await this.#append(run, {
         kind: "notice",
         code: "model_request_budget",
-        text: requestBudgetNotice(
-          plan,
-          this.#limits.maxModelRequests,
-          this.#deps.finalAccounting === true,
-        ),
+        text: requestBudgetNotice(plan, run.requestLimit, this.#deps.finalAccounting === true),
       });
       const snapshot = await this.#session(run.sessionId);
       const consumedSteering = snapshot.entries.filter(
         (entry) =>
           entry.runId === run.id && entry.body.kind === "user_message" && entry.body.steering,
       ).length;
+      // Steering can be committed while the budget notice is being stored.
+      if (answerOnly && consumedSteering !== (declined ? run.declinedAt : 0)) continue;
       const requestSignal = evidenceAnswer
         ? run.controller.signal
         : (run.investigation?.signal ?? run.controller.signal);
-      const sections = await this.#collect(run, requestSignal);
+      const scope = consumedSteering === 0 ? scoped : undefined;
+      // Corrections before an effect keep the same constraint. An incomplete or
+      // failed execution permits inspection, never an automatic second write.
+      const catalog =
+        !intent && !this.#deps.evidenceAnswer && consumedSteering === 0
+          ? this.#deps.toolCatalog?.(snapshot)
+          : undefined;
+      const inspecting = scope && run.effects.size > 0 && !answerOnly;
+      const tools = inspecting
+        ? this.#deps.tools.filter((tool) => tool.effect.class === "read")
+        : catalog
+          ? this.#deps.tools.filter((tool) => !catalog.deferred.has(tool.name))
+          : (scope?.tools ?? this.#deps.tools);
+      const sections = await this.#collect(run, requestSignal, !!scope || !!catalog);
       if (run.controller.signal.aborted) break;
       if (!evidenceAnswer && run.investigation?.expired) continue;
       const contextInput: ContextInput = {
         path: pathToHead(snapshot),
         profile: this.#deps.profile,
-        tools: this.#deps.tools.map(({ name, description, inputSchema }) => ({
+        ...(catalog ? { workspacePath: run.workspaceRoot } : {}),
+        tools: tools.map(({ name, description, inputSchema }) => ({
           name,
-          description,
+          description: catalog?.descriptions.get(name) ?? description,
           inputSchema,
         })),
         sections,
@@ -962,6 +1032,13 @@ export class AgentCore {
         });
         if (run.controller.signal.aborted) break;
         run.finishing = true;
+        if (answerOnly && response.stopReason !== "max_tokens")
+          return {
+            kind: "failed",
+            reason: declined
+              ? "Model requested a tool after approval was declined"
+              : "Model requested a tool after the requested action completed",
+          };
         return {
           kind: "budget_exhausted",
           budget: response.stopReason === "max_tokens" ? "model_output_tokens" : "model_requests",
@@ -1000,19 +1077,39 @@ export class AgentCore {
           }
         }
         run.finishing = true;
-        return finishedOutcome(response, finalRequest, calls.length);
+        return finishedOutcome(response, finalRequest && !answerOnly, calls.length);
       }
       retries = 0;
+      // Never repair or substitute provider arguments. Reject the entire batch
+      // before preparation so a valid sibling cannot execute beside a rewrite.
+      if (scope && !inspecting && (calls.length !== 1 || !calls[0] || !scope.accepts(calls[0]))) {
+        await this.#append(run, {
+          kind: "tool_results",
+          results: calls.map((call) => ({
+            type: "tool_result",
+            callId: call.callId,
+            status: "failed",
+            content: boundOutput(
+              [{ type: "text", text: scope.correction }],
+              this.#limits.maxToolOutputBytes,
+            ),
+          })),
+        });
+        continue;
+      }
       const processor = this.#deps.toolResults;
       processor?.begin(run.id, calls);
       const outputBlobs = new Map<string, ToolOutputRef>();
+      // A later steering message can reopen tools on a fresh request, never in this batch.
+      delete run.declinedAt;
       const host: ExecutionHost = {
+        declined: () => run.declinedAt !== undefined,
         runId: run.id,
         sessionId: run.sessionId,
         workspaceRoot: run.workspaceRoot,
         signal: run.controller.signal,
         ...(run.investigation ? { admissionSignal: run.investigation.signal } : {}),
-        tools: this.#deps.tools,
+        tools,
         policy: this.#deps.policy,
         validator: this.#deps.validator,
         preconditions: this.#deps.preconditions,
@@ -1065,6 +1162,18 @@ export class AgentCore {
       }
       if (results.some((result) => result.status === "unknown"))
         return { kind: "failed", reason: "Tool outcome unknown; verify before retrying" };
+      if (
+        scope &&
+        !inspecting &&
+        calls.length === 1 &&
+        calls[0] &&
+        results.length === 1 &&
+        results[0]?.status === "succeeded" &&
+        results[0].callId === calls[0].callId &&
+        outputBlobs.size === 0
+      ) {
+        satisfied = scope.completed(calls[0], results[0]);
+      }
     }
     return run.deadlineExpired
       ? { kind: "budget_exhausted", budget: "time" }
@@ -1161,7 +1270,7 @@ export class AgentCore {
     action: PreparedAction,
     signal = run.controller.signal,
   ): Promise<boolean> {
-    if (signal.aborted) return Promise.resolve(false);
+    if (signal.aborted || run.declinedAt !== undefined) return Promise.resolve(false);
     return new Promise((resolve) => {
       const finish = (accepted: boolean) => {
         this.#approvals.delete(effect.id);

@@ -38,10 +38,13 @@ cap and the model's 1,048,576-token context profile. The runtime's byte/request/
 apply. Thinking cannot be disabled; `none` is not an effort setting. Temperature and top-p are
 not overridden. Existing working instructions and permissions remain responsible for tool use.
 
-Preserved reasoning and complete tool results are returned on later requests. A response is
-complete only after the supported finish reason and stream terminator; partial calls never
-execute. Truncation does not count as task success. Missing usage is unknown; cache reads/writes
-are subsets of input and reasoning is a subset of output, not additional totals.
+Complete turns retain their reasoning and tool results on later requests. If an interrupted
+or truncated reply contains only text or visible reasoning without replay state, the next
+request sees a fixed notice and the stored draft remains available. Incomplete tool turns
+still face the original protocol checks. See [ADR 0057](decisions/0057-incomplete-text-history.md).
+A response completes only after a supported finish reason and the stream terminator. Partial
+calls never execute. Truncation does not count as task success. Missing usage is unknown.
+Cache reads/writes are subsets of input and reasoning is a subset of output.
 
 The last allowed request retains history/tool definitions and disables new tool calls. The
 Responses endpoint currently rejects that mode, so this provider deliberately uses Chat.

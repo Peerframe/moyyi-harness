@@ -25,7 +25,7 @@ import {
   type SessionStore,
   type Timestamp,
 } from "../contracts/index.ts";
-import { AgentCore, type CoreDeps, pathToHead } from "../core/index.ts";
+import { AgentCore, type CoreDeps, DEFAULT_LIMITS, pathToHead } from "../core/index.ts";
 import { defaultInstructionsPlugin } from "../plugins/default-instructions/index.ts";
 import { documentsPlugin } from "../plugins/documents/index.ts";
 import { fsPlugin } from "../plugins/fs/index.ts";
@@ -83,6 +83,7 @@ import { NodeWorkspaceProcesses } from "./processes/processes.ts";
 import { type AnthropicHttpOptions, anthropicHttpTransport } from "./providers/anthropic-http.ts";
 import { type DeepSeekHttpOptions, deepSeekHttpTransport } from "./providers/deepseek-http.ts";
 import { type KimiHttpOptions, kimiHttpTransport } from "./providers/kimi-http.ts";
+import { guardModelClient, guardSend, type ModelDispatch } from "./providers/model-dispatch.ts";
 import {
   FileRecordingSink,
   RecordingModelClient,
@@ -253,9 +254,17 @@ export interface RuntimeOptions {
   };
 }
 
-/** Trusted test-only I/O substitutions; not host-file settings or model/tool arguments. */
+/** Trusted embedding hooks. Never host-file settings or model/tool arguments. */
 export interface RuntimeServices {
   readonly webHttp?: WebHttpDependencies;
+  readonly modelDispatch?: ModelDispatch;
+  readonly remainingRequests?: () => number;
+  readonly toolFilter?: (name: string) => boolean;
+  readonly singleTool?: NonNullable<CoreDeps["singleTool"]>;
+  readonly toolCatalog?: NonNullable<CoreDeps["toolCatalog"]>;
+  readonly onSnapshot?: NonNullable<
+    import("./files/writes.ts").WorkspaceWriteOptions["onSnapshot"]
+  >;
 }
 
 export async function createRuntime(
@@ -332,10 +341,25 @@ export async function createRuntime(
   const replayClient = modelReplay
     ? new ReplayModelClient(modelReplay.records, { apiProfile: modelReplay.apiProfile })
     : undefined;
+  const { modelDispatch, toolFilter, onSnapshot } = services;
+  const maxRequests = options.limits?.maxModelRequests ?? DEFAULT_LIMITS.maxModelRequests;
+  const providerId = model?.provider;
+  const connection =
+    providerId === "deepseek" || providerId === "anthropic" || providerId === "kimi"
+      ? options[providerId]
+      : undefined;
+  const source = !connection ? "client" : "transport" in connection ? "transport" : "http";
+  // Preserve lazy key lookup and its receiver, even for a host implemented as a class.
+  function http(options: DeepSeekHttpOptions) {
+    return {
+      getApiKey: () => options.getApiKey(),
+      fetch: guardSend(options.fetch ?? fetch, "http", modelDispatch, maxRequests),
+    };
+  }
   const transport = options.deepseek
     ? "transport" in options.deepseek
-      ? options.deepseek.transport
-      : deepSeekHttpTransport(options.deepseek)
+      ? guardSend(options.deepseek.transport, "transport", modelDispatch, maxRequests)
+      : deepSeekHttpTransport(http(options.deepseek))
     : undefined;
   const deepseek =
     transport || (modelReplay && model?.provider === "deepseek")
@@ -349,8 +373,11 @@ export async function createRuntime(
       : undefined;
   const anthropicTransport = options.anthropic
     ? "transport" in options.anthropic
-      ? options.anthropic.transport
-      : anthropicHttpTransport(options.anthropic)
+      ? guardSend(options.anthropic.transport, "transport", modelDispatch, maxRequests)
+      : anthropicHttpTransport({
+          ...http(options.anthropic),
+          accountScope: options.anthropic.accountScope,
+        })
     : undefined;
   const anthropic =
     anthropicTransport || (modelReplay && model?.provider === "anthropic")
@@ -364,8 +391,8 @@ export async function createRuntime(
       : undefined;
   const kimiTransport = options.kimi
     ? "transport" in options.kimi
-      ? options.kimi.transport
-      : kimiHttpTransport(options.kimi)
+      ? guardSend(options.kimi.transport, "transport", modelDispatch, maxRequests)
+      : kimiHttpTransport({ ...http(options.kimi), region: options.kimi.region })
     : undefined;
   const kimi =
     kimiTransport || (modelReplay && model?.provider === "kimi")
@@ -641,6 +668,8 @@ export async function createRuntime(
         status(failed, false);
         return failed;
       }
+      if (modelDispatch)
+        selectedClient = guardModelClient(selectedClient, modelDispatch, source, maxRequests);
       if (modelRecording) {
         recorder = new RecordingModelClient(selectedClient, modelRecording.sink, modelRecording);
         selectedClient = recorder;
@@ -656,6 +685,7 @@ export async function createRuntime(
       throw Error("Workspace writes require the snapshot-aware SQLite store");
     const writes = writeRoots
       ? new NodeWorkspaceWrites(store as SqliteSessionStore, excluded, {
+          ...(onSnapshot ? { onSnapshot } : {}),
           canReadPostcheck: (path) =>
             policy.beforeContextRead?.(path, "read").kind === "allow" &&
             policy.beforePrepare(
@@ -694,7 +724,8 @@ export async function createRuntime(
       model: selectedClient,
       ...(recorder ? { settleModel: recorder.flush.bind(recorder) } : {}),
       profile,
-      tools: registry.tools,
+      ...(services.remainingRequests ? { remainingRequests: services.remainingRequests } : {}),
+      tools: toolFilter ? registry.tools.filter((tool) => toolFilter(tool.name)) : registry.tools,
       store,
       policy,
       context: new MinimalContextBuilder({ finalAccounting: options.finalAccounting === true }),
@@ -735,8 +766,10 @@ export async function createRuntime(
       clock: options.clock ?? { now: () => new Date().toISOString() as Timestamp },
       ids: options.ids ?? { next: (prefix) => `${prefix}_${randomUUID()}` },
       emit,
-      collect: async (workspaceRoot, signal, sessionId) => [
-        await facts(sessionId, workspaceRoot, profile),
+      collect: async (workspaceRoot, signal, sessionId, relativeRoot) => [
+        // Only the model-facing fact is relative. All access and project
+        // guidance below remain bound to the actual selected directory.
+        await facts(sessionId, relativeRoot ? "." : workspaceRoot, profile),
         ...(await collectContext(
           registry.contextSources,
           files,
@@ -764,6 +797,8 @@ export async function createRuntime(
     };
     core = new AgentCore({
       ...deps,
+      ...(services.singleTool ? { singleTool: services.singleTool } : {}),
+      ...(services.toolCatalog ? { toolCatalog: services.toolCatalog } : {}),
       ...(subagentRunner ? { subagents: subagentRunner } : {}),
     });
     if (subagentRunner && subagentLimits) {
@@ -1095,11 +1130,14 @@ export async function createRuntime(
         await stopping;
         await core?.close();
         await subagentCore?.close();
-        await backgroundProcesses?.closeAll();
-        await mcp?.close();
-        await hooks?.close();
         try {
-          await recorder?.flush();
+          try {
+            await backgroundProcesses?.closeAll();
+          } finally {
+            await mcp?.close();
+            await hooks?.close();
+            await recorder?.flush();
+          }
         } finally {
           listeners.clear();
           ownedStore?.close();

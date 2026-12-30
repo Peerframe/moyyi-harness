@@ -94,6 +94,8 @@ export interface ModelProfile {
   readonly maxOutputTokens: number;
   readonly parallelToolCalls: boolean;
   readonly reasoning: "none" | "visible" | "opaque";
+  /** Project interrupted or truncated text as a runtime notice for strict history codecs. */
+  readonly incompleteTextHistory?: "notice";
   readonly promptCache: "none" | "automatic" | "explicit";
   /** Edit tool format that works best for this model; decided by evals, not by taste. */
   readonly editFormat: "search_replace" | "unified_diff" | "whole_file";

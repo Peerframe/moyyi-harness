@@ -20,6 +20,7 @@ export const kimiProfile: ModelProfile = {
   maxOutputTokens: 8192,
   parallelToolCalls: true,
   reasoning: "visible",
+  incompleteTextHistory: "notice",
   promptCache: "automatic",
   editFormat: "search_replace",
 };
