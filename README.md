@@ -1,6 +1,6 @@
 # moyyi-harness
 
-moyyi 原来自己写的核心，单独放在这里，作为 moyyi 窗口里的第三个 Agent（Harness）。取自 moyyi 仓库的 `e836862`，去掉了旧桌面版和旧界面，核心代码没有改。
+moyyi 原来自己写的核心，单独放在这里，作为 moyyi 窗口里的第三个 Agent（Harness）。取自 moyyi 仓库的 `e836862`，去掉了旧桌面版和旧界面。之后核心在这里继续改，每次改动的原因记在 [docs/decisions](docs/decisions)，从 0057 开始。
 
 **它按量计费**，用的是 DeepSeek、Kimi 或 Anthropic 的 API 密钥，不走会员额度。
 
@@ -24,15 +24,34 @@ moyyi 每段对话启动一个 `moyyi-harness serve`。格式写在 [src/bridge/
 - 中断后，DeepSeek 和 Kimi 能略过没有工具调用的未完成正文，保留历史记录。已确认被信号停止的前台命令不会重跑。结果仍未知的写操作会阻止该会话再次以写入权限启动，可先仅查看。
 - 在 moyyi 里默认关闭，只有选择它或输入 `@Harness` 才会用，会员额度用完也不会自动换成它。
 
-## 设置
+## 安装
 
-需要 Node 26。
+需要 macOS 或 Linux、Node 26 和 npm 11。
+
+安装包发布在这个仓库的 Releases 页，现在还没有第一个版本。发布后，下载 `moyyi-harness-<版本>-<编号>.tgz` 和同名的 `.sha256`，在下载文件夹里运行：
 
 ```sh
-npm install
+shasum -a 256 -c moyyi-harness-<版本>-<编号>.tgz.sha256
+npm install --global --prefix ~/.local --ignore-scripts ./moyyi-harness-<版本>-<编号>.tgz
+```
+
+第一行核对文件是否完整。第二行把 `moyyi-harness` 和终端命令 `moyyi` 装到 `~/.local/bin`，moyyi 会在那里找到它；依赖包从 npm 下载。更新时用新的安装包再运行一遍。卸载不会删除设置和对话：
+
+```sh
+npm uninstall --global --prefix ~/.local moyyi-harness
+```
+
+### 从源码安装
+
+```sh
+npm ci
 npm run build
 mkdir -p ~/.local/bin && ln -s "$PWD/dist/bridge/main.js" ~/.local/bin/moyyi-harness
 ```
+
+以后改用安装包时，先删掉 `~/.local/bin/moyyi-harness` 这个链接。更多做法见 [docs/installation.md](docs/installation.md)。
+
+## 设置
 
 密钥存进钥匙串，由本人在终端里输入，不会显示出来：
 

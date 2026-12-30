@@ -1,6 +1,6 @@
 # Third-party notices
 
-## OpenBot: bounded YAML validation, document parsing and desktop presentation
+## OpenBot: bounded YAML validation and document parsing
 
 `src/plugins/skills/parse.ts` adapts the bounded YAML AST-validation approach from
 `packages/employee-publisher/src/agent-skills.ts`, OpenBot revision
@@ -8,27 +8,9 @@
 `src/runtime/documents/document-worker.ts` also adapts the PDF/Office extraction methods from
 `apps/server-python/src/openbot_server/parser_worker.ts` at the same fixed commit. Two synthetic
 PDF test fixtures (encrypted and image-only) are copied from that commit.
-`apps/desktop/renderer/ApprovalCard.tsx` adapts its approval view's pending/error handling,
-and `styles.css` adapts a small presentation/token subset, at the same fixed commit.
-`apps/desktop/renderer/ArtifactCard.tsx` also narrowly adapts presentation, pending/error feedback
-and the identity-only action pattern from `apps/web/src/components/ArtifactCard.tsx` and
-`apps/web/src/artifact-shell-save.ts` at that commit. Its receipt/hash inspection, in-app text
-preview and Finder request use moyyi's new local host boundary rather than the upstream Server.
-`apps/desktop/renderer/EffectsPanel.tsx` and `effects-state.ts` narrowly adapt the long-list
-folding and row presentation from `apps/web/src/components/TaskSteps.tsx` at that commit. Their
-record identities, actual effect states, receipt inspection and draft-only undo are moyyi code;
-the upstream progress-fetch lifecycle and Server types are not imported.
-`apps/desktop/renderer/RichMessage.tsx` narrowly adapts escaped Markdown presentation from
-`apps/web/src/components/RichMessage.tsx`. `apps/desktop/host/save-result.ts` adapts exclusive native
-saving from `apps/desktop/src/report-save.ts`; moyyi supplies its own receipt/hash validation.
-`apps/desktop/renderer/SessionSidebar.tsx` adapts organization controls from
-`apps/web/src/sidebar-organization.ts` and `apps/web/src/components/SidebarItemMenu.tsx`, with new
-local session metadata/history APIs instead of upstream channel/Server persistence. These three
-M6 adaptations use the same fixed revision `010439bb9002fabb7e1facd8450ee85edbafa309`; their source
-comments retain attribution. Material import/reference storage is independently implemented from
-the reviewed lifecycle lessons, not copied from OpenBot services or migrations.
-Bot/channel DTOs, Server authority and the old runtime are not imported. The desktop distribution
-also carries `apps/desktop/renderer/OPENBOT-LICENSE.txt` under its Resources/licenses directory.
+Material import/reference storage is independently implemented from the reviewed lifecycle lessons,
+not copied from OpenBot services or migrations. Bot/channel DTOs, Server authority and the old
+runtime are not imported. Per-file origins are recorded in `docs/openbot-provenance.md`.
 The source and fixtures are licensed under MIT:
 
 Copyright (c) 2026 OpenBot contributors
@@ -56,12 +38,6 @@ SOFTWARE.
 The npm-installed dependencies retain their own licenses in their package directories. The Skills
 parser adds `yaml` 2.9.1 (ISC), used through its public API rather than vendored source. Its exact
 version and integrity are recorded in `package-lock.json`.
-
-The desktop bundles Electron45.0.0, React/ReactDOM19.3.1 (MIT), and Node26.12.1 with their original
-licenses, including Chromium's third-party notices. esbuild0.28.2 and React type declarations19.3.0
-are build-time dependencies only. Exact integrity and reviewed choices are in the lockfile and
-ADR 0037.
-
 
 ## officeparser Node distribution
 
