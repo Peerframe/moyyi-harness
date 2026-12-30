@@ -63,7 +63,7 @@ export default {
 it("offers only view tools and keeps the last authorized send answer-only across runs", async () => {
   const b = windowHost(scripted);
   expect(await b.start(2)).toMatchObject({ outcome: "completed" });
-  expect(b.replies()).toEqual(["list,read,read_document,search,todo_write"]);
+  expect(b.replies()).toEqual(["list,read,read_document,read_tool_output,search,todo_write"]);
   expect(await b.say("second")).toMatchObject({ outcome: "completed", heard: 1 });
   expect(await b.say("third")).toMatchObject({
     outcome: "failed",

@@ -47,8 +47,21 @@ the answer-only response. [ADR 0061](decisions/0061-command-report.md) covers th
 narrow success case where one command receipt answers the entire request.
 [ADR 0062](decisions/0062-literal-command.md) limits the tools, command and workspace
 presentation on that path before approval. Other clients keep the existing approval behavior by default.
-[ADR 0063](decisions/0063-window-tool-catalog.md) describes how ordinary window tasks
-defer tools until a target can exist and keep the workspace path out of the shared system prefix.
+[ADR 0063](decisions/0063-window-tool-catalog.md) keeps the workspace path out of the
+shared system prefix for ordinary window requests.
+[ADR 0064](decisions/0064-stable-undo.md) keeps the granted undo schema stable and checks
+the session's successful write before preparing a requested snapshot restoration.
+[ADR 0065](decisions/0065-stable-handles.md) retains the granted process and output
+schemas and checks handles against the session before preparation.
+
+[ADR 0066](decisions/0066-window-prefix-section.md) groups the DeepSeek window's
+granted tools by expected change frequency and permits a second page to
+complete a bounded section within the original result limit.
+[ADR 0067](decisions/0067-compact-sections.md) selects that bounded mode with
+an end marker and no explicit length. The output plugin can encode repeated
+lines losslessly after the runtime verifies the original byte range.
+[ADR 0068](decisions/0068-first-marker.md) keeps marker advice in the preview
+and allows a verified consecutive number range within a group of repeated lines.
 
 ### Runtime layout
 
@@ -121,7 +134,10 @@ Development reload is incompatible with recording/replay and refreshes only expl
 
 [ADR 0046](decisions/0046-recorded-tool-output.md) adds a trusted result-processing port and a
 session-bound output reader. Core commits typed full-output references with results/effects;
-runtime owns storage and retrieval. Context projects older previews only under pressure and never
+runtime owns storage and retrieval. After storing a successful oversized text observation,
+runtime caps the initial serialized preview at 2 KiB or the host limit, whichever is smaller.
+This leaves inline results and range reads at their existing limits.
+Context projects older previews only under pressure and never
 mutates records. Format 2 is distinct from the unchanged SQL schema 3. Backup and rollback validate
 both dimensions. [ADR 0047](decisions/0047-read-tool-deadlines.md) supplies cooperative read deadlines
 through runtime ports and records advisory repeat-call text before returning results to the model.

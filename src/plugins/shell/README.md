@@ -7,6 +7,19 @@ It never accepts a model-selected shell executable, environment, network grant o
 
 ## Model experience
 
+The `shell_stop` receipt can include `stoppedGroup: true` after the runtime
+observes process exit, closed streams and the disappearance of the session's
+process group. A status poll during shutdown can already say `stopped` and
+does not carry that confirmation. When the handle matches and the stop
+returned all remaining bytes without a gap, the receipt also includes `next`.
+
+> Stop verified: the process exited, streams closed and the process group is gone. Do not poll, run shell checks or stop it again to confirm. If no separate work remains, answer now from the recorded results.
+
+The extra fields cost roughly 50 tokens once in the tool result and leave
+the shared prefix unchanged. Both are omitted if they would push the receipt
+over its byte limit. Unread or dropped output suppresses the final-answer
+hint. The model retains tools for separate work and explicit verification.
+
 The static `command` field guidance in the [tool catalog](../../../docs/tool-catalog.md)
 asks for verbatim execution when the user wants only a command run. A completed foreground
 exit code and output (including empty output) suffice to report execution. Separate requested

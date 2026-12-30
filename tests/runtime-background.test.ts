@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { windowCatalog } from "../src/bridge/tool-catalog.ts";
 import {
   type ModelStreamEvent,
   type RuntimeEvent,
@@ -56,7 +57,10 @@ it("starts, reads and stops a background command through the real runtime", asyn
     { workspaceRoot: workspace, allowShell: true },
     false,
   );
-  const runtime = await createRuntime({ ...options, dataDirectory: join(root, "d") });
+  const runtime = await createRuntime(
+    { ...options, dataDirectory: join(root, "d") },
+    { toolCatalog: windowCatalog },
+  );
   cleanups.push(() => runtime.close());
   const events: RuntimeEvent[] = [];
   const approvals: string[] = [];
@@ -102,6 +106,11 @@ it("starts, reads and stops a background command through the real runtime", asyn
   await turn();
   const stopped = results().find((result) => result.callId === "c3");
   expect(stopped?.status).toBe("succeeded");
-  expect(stopped?.text).toContain('"state":"stopped"');
+  expect(JSON.parse(stopped?.text ?? "null")).toMatchObject({
+    handle: "bg_1",
+    state: "stopped",
+    stoppedGroup: true,
+    next: expect.stringContaining("Stop verified"),
+  });
   expect(approvals).toHaveLength(2);
 }, 30_000);

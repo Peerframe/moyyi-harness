@@ -79,7 +79,7 @@ Source: [src/plugins/tool-output](../src/plugins/tool-output/README.md). Configu
 ### `read_tool_output`
 
 ```text
-Retrieve a byte range from a tool-output handle returned in this session. Use it to inspect omitted evidence before drawing conclusions. offset starts at 0; length is 1–8192 UTF-8 bytes. Follow nextOffset for continuation. Handles grant no access to other sessions or files.
+Read saved output by handle and UTF-8 byte offset (from 0). Short lookup: set find to the exact literal (256 bytes by default). Whole section: set through to the inclusive end literal and omit length (up to 16384 bytes). Continue at nextOffset without find if needed. Explicit length 1–8192 returns plain text.
 ```
 
 Input schema:
@@ -102,12 +102,21 @@ Input schema:
       "type": "integer",
       "minimum": 1,
       "maximum": 8192
+    },
+    "find": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "through": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
     }
   },
   "required": [
     "handle",
-    "offset",
-    "length"
+    "offset"
   ]
 }
 ```

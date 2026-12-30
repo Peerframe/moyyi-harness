@@ -111,6 +111,13 @@ Handles work only in the session that started them. Background commands stop whe
 changes and when the CLI, runtime or daemon exits. Foreground commands may run up to 10 minutes.
 See [ADR 0049](decisions/0049-long-running-sessions.md).
 
+The runtime waits for shutdown before returning from `shell_stop`. A
+`stoppedGroup: true` receipt confirms that the process exited, its streams
+closed and the process group disappeared. It suffices to confirm the stop.
+When `more` is true, use the same handle to retrieve any needed output.
+An interim `shell_output` status alone cannot establish group cleanup.
+Stopping the process leaves file changes in place.
+
 ## Results and stopping
 
 Zero/nonzero exit describes the command's observed result, not whether it fulfilled the user's

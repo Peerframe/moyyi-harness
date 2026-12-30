@@ -31,6 +31,7 @@ interface Entry {
   retainedStart: number;
   total: number;
   readOffset: number;
+  groupGone: boolean;
   done: Promise<void>;
   stop(state: BackgroundProcessView["state"]): void;
 }
@@ -46,6 +47,17 @@ export class BackgroundProcesses implements BackgroundProcessAccessFactory {
   #next = 1;
   #closed = false;
   #uncertain = false;
+
+  /** Snapshot retained handles without consuming output or exposing another session. */
+  handlesFor(sessionId: SessionId): ReadonlySet<string> {
+    const handles = new Set<string>();
+    if (!this.#closed) {
+      for (const entry of this.#entries.values()) {
+        if (entry.sessionId === sessionId) handles.add(entry.handle);
+      }
+    }
+    return handles;
+  }
 
   get running(): number {
     return [...this.#entries.values()].filter((entry) => entry.state === "running").length;
@@ -73,7 +85,6 @@ export class BackgroundProcesses implements BackgroundProcessAccessFactory {
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
-    let groupGone = false;
     let exited = false;
     let closed = false;
     let stoppingAt: number | undefined;
@@ -89,6 +100,7 @@ export class BackgroundProcesses implements BackgroundProcessAccessFactory {
       retainedStart: 0,
       total: 0,
       readOffset: 0,
+      groupGone: false,
       done: new Promise<void>((resolveDone) => {
         settle = resolveDone;
       }),
@@ -101,19 +113,19 @@ export class BackgroundProcesses implements BackgroundProcessAccessFactory {
       },
     };
     const signal = (name: NodeJS.Signals) => {
-      if (groupGone || !child.pid || child.pid < 2 || child.pid === process.pid) return;
+      if (entry.groupGone || !child.pid || child.pid < 2 || child.pid === process.pid) return;
       try {
         process.kill(-child.pid, name);
       } catch {}
     };
     const alive = () => {
-      if (groupGone || !child.pid) return false;
+      if (entry.groupGone || !child.pid) return false;
       try {
         process.kill(-child.pid, 0);
         return true;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ESRCH") {
-          groupGone = true;
+          entry.groupGone = true;
           return false;
         }
         return true;
@@ -198,7 +210,11 @@ export class BackgroundProcesses implements BackgroundProcessAccessFactory {
         const entry = find(handle);
         entry.stop("stopped");
         await entry.done;
-        return read(entry, context.limits.maxOutputBytes);
+        // "stopped" is set before signalling. Only the post-close group probe confirms it.
+        const result = read(entry, context.limits.maxOutputBytes);
+        return entry.groupGone && result.state === "stopped"
+          ? { ...result, stoppedGroup: true as const }
+          : result;
       },
     });
   }

@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   canonicalizeJson,
   type EntryId,
+  presentToolOutput,
+  pruneToolOutput,
   type RunId,
   type SessionId,
   type Timestamp,
@@ -62,13 +64,13 @@ const context = (id = sessionId): ToolContext => ({
   signal: new AbortController().signal,
   limits: { maxOutputBytes: 1024 },
 });
-async function savedOutput(text: string) {
+async function savedOutput(text: string, maxOutputBytes = 512) {
   const f = fixture();
   const processed = await f.processor.process({
     runId,
     sessionId,
     result: result(callId, text),
-    maxOutputBytes: 512,
+    maxOutputBytes,
   });
   if (!processed.outputBlob) throw Error("Expected spill");
   const entry: TranscriptEntry = {
@@ -99,7 +101,14 @@ async function savedOutput(text: string) {
     durability: "normal",
     runs: [{ sessionId, runId, status: "completed" }],
   });
-  return { ...f, ...processed, entry, handle: toolOutputHandle(processed.outputBlob) };
+  const { outputBlob } = processed;
+  return {
+    ...f,
+    result: processed.result,
+    outputBlob,
+    entry,
+    handle: toolOutputHandle(outputBlob),
+  };
 }
 afterEach(() => {
   for (const store of stores.splice(0)) store.close();
@@ -108,6 +117,23 @@ afterEach(() => {
 });
 
 describe("runtime tool result presentation", () => {
+  it("does not apply the preview budget to inline results or failure diagnostics", async () => {
+    const { processor } = fixture();
+    const maxOutputBytes = 32 * 1024;
+    const inline = result(callId, "x".repeat(8192));
+    expect(await processor.process({ runId, sessionId, result: inline, maxOutputBytes })).toEqual({
+      result: inline,
+    });
+    const failure = {
+      ...result(callId, `${"x".repeat(4096)}error location${"z".repeat(maxOutputBytes)}`),
+      status: "failed" as const,
+    };
+    const saved = await processor.process({ runId, sessionId, result: failure, maxOutputBytes });
+    expect(saved.outputBlob).toBeDefined();
+    expect(JSON.stringify(saved.result.content)).toContain("error location");
+    expect(bytes(saved.result.content)).toBeLessThanOrEqual(maxOutputBytes);
+  });
+
   it.each([64, 128, 1024])(
     "keeps a bounded observation without spilling when reminder space is %s bytes",
     async (limit) => {
@@ -324,6 +350,204 @@ describe("runtime tool result presentation", () => {
 });
 
 describe("session-scoped stored output retrieval", () => {
+  it("retains the evidence tail and one handle when shortening current and legacy previews", async () => {
+    const text = `first${"证据".repeat(2400)}last`;
+    const f = await savedOutput(text);
+    const legacy = `${text}\nRetrieve with read_tool_output(handle="${f.handle}", offset=0, length=8192).`;
+    const compact = presentToolOutput(text, f.outputBlob, 480);
+    expect(compact).not.toContain("length=");
+    const previous = presentToolOutput(text, f.outputBlob, 768);
+    const current = presentToolOutput(text, f.outputBlob, 2048);
+    expect(previous).not.toContain("through");
+    expect(current).toContain("Omit length");
+    const prior =
+      previous +
+      " For a whole section, use handle, offset and through (exact end marker) only. Omit length to read up to 16384 bytes. Stop at endOffset.";
+    const twoPage =
+      previous +
+      " For a whole section ending at a known marker, make one read with through set to that exact marker, length=8192 and pages=2. Stop at endOffset.";
+    for (const preview of [legacy, compact, previous, twoPage, prior, current]) {
+      const shortened = pruneToolOutput(preview, f.outputBlob);
+      expect(shortened).toContain("first");
+      expect(shortened).toContain("last\nRetrieve with");
+      expect(shortened.split(f.handle)).toHaveLength(2);
+      expect(shortened).not.toContain("length=8192");
+    }
+  });
+
+  it("keeps a compact preview of an escaped spill and reads a full 8 KiB from its middle", async () => {
+    const maxOutputBytes = 32 * 1024;
+    const pad = "abcde\n".repeat(2600);
+    const text = `开头😀${pad}middle evidence${pad}结尾`;
+    // Fits as plain bytes, but the serialized observation exceeds the normal tool budget.
+    expect(Buffer.byteLength(text)).toBeLessThan(maxOutputBytes);
+    const f = await savedOutput(text, maxOutputBytes);
+    const preview = f.result.content[0];
+    if (preview?.type !== "text") throw Error("Expected preview");
+    expect(bytes(f.result.content)).toBeLessThanOrEqual(2048);
+    expect(preview.text).toContain("开头😀");
+    expect(preview.text).toContain("结尾");
+    expect(preview.text).toContain(f.handle);
+    expect(preview.text).toContain("length=256");
+    expect(preview.text).toContain("through to that exact marker on the FIRST read");
+    expect(preview.text).not.toContain("pages=");
+    expect(preview.text).not.toContain("middle evidence");
+    const parts = preview.text.split(/\n\[\.\.\. (\d+) bytes omitted \.\.\.\]\n|\nRetrieve with /);
+    const [head, omitted, tail] = parts;
+    if (!head || !tail) throw Error("Missing preview boundaries");
+    expect(Buffer.byteLength(head + tail) + Number(omitted)).toBe(Buffer.byteLength(text));
+    const reader = f.processor.create({ ...context(), limits: { maxOutputBytes } }, () => {});
+    const target = Buffer.byteLength(`开头😀${pad}`);
+    const short = JSON.parse(await reader.read(f.handle, target - 128, 256));
+    expect(short.nextOffset - short.offset).toBe(256);
+    expect(short.text).toContain("middle evidence");
+    const range = JSON.parse(await reader.read(f.handle, 12000, 8192));
+    expect(range).toEqual({
+      handle: f.handle,
+      offset: 12000,
+      nextOffset: 20192,
+      totalBytes: Buffer.byteLength(text),
+      text: Buffer.from(text).subarray(12000, 20192).toString(),
+    });
+  });
+
+  it("finds the first case-sensitive literal at or after a byte offset and reports misses at EOF", async () => {
+    const find = "K.*😀";
+    const before = `开头${find} k.*😀 Kxyz😀 `;
+    const text = `${before + find}中${find}${"尾".repeat(200)}`;
+    const f = await savedOutput(text);
+    const reader = f.processor.create(context(), () => {});
+    const offset = Buffer.byteLength(before);
+    const totalBytes = Buffer.byteLength(text);
+    const hit = JSON.parse(await reader.read(f.handle, Buffer.byteLength("开头K"), 9, { find }));
+    expect(hit).toMatchObject({
+      found: true,
+      offset,
+      nextOffset: offset + Buffer.byteLength(find),
+      totalBytes,
+      text: find,
+    });
+    const miss = JSON.parse(await reader.read(f.handle, offset + 1, 64, { find: "Kxyz😀" }));
+    expect(miss).toMatchObject({
+      found: false,
+      offset: totalBytes,
+      nextOffset: totalBytes,
+      totalBytes,
+      text: "",
+    });
+  });
+
+  it("finishes only a bounded marked section in one authorized read of up to two pages", async () => {
+    const section = `START${"中".repeat(5458)}!STOP`;
+    expect(Buffer.byteLength(section)).toBe(16384);
+    const f = await savedOutput(`STOP开头${section}unrelated`);
+    const read = f.processor.create(
+      { ...context(), limits: { maxOutputBytes: 32768 } },
+      () => {},
+    ).read;
+    const get = vi.spyOn(f.store, "getBlob");
+    const markers = { find: "START", through: "STOP" };
+    const page = JSON.parse(await read(f.handle, 0, 8192, { ...markers, pages: 2 }));
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(page).toMatchObject({ offset: 10, nextOffset: 16394, endOffset: 16394, text: section });
+    for (const length of [8191, 4096]) {
+      expect(await read(f.handle, 0, length, { ...markers, pages: 2 })).toBe(
+        await read(f.handle, 0, length, markers),
+      );
+    }
+    expect(await read(f.handle, 0, 8192, { through: "missing", pages: 2 })).toBe(
+      await read(f.handle, 0, 8192, { through: "missing" }),
+    );
+    await expect(read(f.handle, 0, 8192, { pages: 2 })).rejects.toThrow("through");
+    const foreign = f.processor.create(context("other-session" as SessionId), () => {});
+    await expect(foreign.read(f.handle, 0, 8192, { ...markers, pages: 2 })).rejects.toThrow(
+      "unavailable",
+    );
+  });
+
+  it("leaves the ordinary continuation intact when an escaped pair exceeds the host budget", async () => {
+    const f = await savedOutput(`${'"'.repeat(3000)}END`);
+    const read = f.processor.create(
+      { ...context(), limits: { maxOutputBytes: 10240 } },
+      () => {},
+    ).read;
+    const one = await read(f.handle, 0, 2048, { through: "END" });
+    expect(JSON.parse(one).nextOffset).toBe(2048);
+    expect(await read(f.handle, 0, 2048, { through: "END", pages: 2 })).toBe(one);
+  });
+
+  it("keeps a split end marker intact and returns every byte through the first matching end", async () => {
+    const find = "BEGIN";
+    const through = "END😀";
+    const prefix = `头${through}`;
+    const body = find + "中".repeat(2728);
+    const f = await savedOutput(prefix + body + through + "not requested".repeat(100) + through);
+    const reader = f.processor.create(
+      { ...context(), limits: { maxOutputBytes: 32 * 1024 } },
+      () => {},
+    );
+    const offset = Buffer.byteLength(prefix);
+    const boundary = offset + Buffer.byteLength(body);
+    const endOffset = boundary + Buffer.byteLength(through);
+    // 8189 body bytes leave room for "END" but not the full marker.
+    const first = JSON.parse(await reader.read(f.handle, 0, 8192, { find, through }));
+    expect(first).toMatchObject({
+      found: true,
+      offset,
+      nextOffset: boundary,
+      endOffset,
+      text: body,
+    });
+    const last = JSON.parse(await reader.read(f.handle, first.nextOffset, 8192, { through }));
+    expect(last).toMatchObject({
+      offset: boundary,
+      nextOffset: endOffset,
+      endOffset,
+      text: through,
+    });
+  });
+
+  it("pages escaped text within the serialized limit even when the end marker is missing", async () => {
+    const text = '😀"\n\\中'.repeat(120);
+    const f = await savedOutput(text);
+    const reader = f.processor.create(context(), () => {});
+    let offset = 0;
+    let recovered = "";
+    while (offset < Buffer.byteLength(text)) {
+      const value = await reader.read(f.handle, offset, 8192, { through: "absent" });
+      expect(bytes([{ type: "text", text: value }])).toBeLessThanOrEqual(1024);
+      const range = JSON.parse(value);
+      expect(range).toMatchObject({ offset, endOffset: null });
+      expect(range.nextOffset).toBeGreaterThan(offset);
+      expect(range.nextOffset).toBe(offset + Buffer.byteLength(range.text));
+      recovered += range.text;
+      offset = range.nextOffset;
+    }
+    expect(recovered).toBe(text);
+  });
+
+  it("accepts 256 Unicode code points and rejects empty, malformed or oversized markers", async () => {
+    const marker = "😀".repeat(256);
+    const f = await savedOutput(marker);
+    const reader = f.processor.create({ ...context(), limits: { maxOutputBytes: 4096 } }, () => {});
+    const range = JSON.parse(
+      await reader.read(f.handle, 0, 1024, { find: marker, through: marker }),
+    );
+    expect(range).toMatchObject({ found: true, text: marker, endOffset: 1024 });
+    for (const invalid of ["", "\uD800", `${marker}x`]) {
+      await expect(reader.read(f.handle, 0, 1024, { find: invalid })).rejects.toThrow();
+      await expect(reader.read(f.handle, 0, 1024, { through: invalid })).rejects.toThrow();
+    }
+  });
+
+  it("refuses to truncate a match to fit the requested range or the serialized output budget", async () => {
+    const find = '"'.repeat(256);
+    const f = await savedOutput("x".repeat(600) + find);
+    const reader = f.processor.create(context(), () => {});
+    await expect(reader.read(f.handle, 0, 3, { find: "xxxx" })).rejects.toThrow("cannot fit");
+    await expect(reader.read(f.handle, 0, 8192, { find })).rejects.toThrow("cannot fit");
+  });
+
   it("preserves literal U+FEFF at the preview head and at any range boundary", async () => {
     const f = await savedOutput(`\uFEFFABC\uFEFF${"evidence".repeat(100)}`);
     const preview = f.result.content[0];
@@ -381,6 +605,9 @@ describe("session-scoped stored output retrieval", () => {
     const getBlob = vi.spyOn(f.store, "getBlob");
     const reader = f.processor.create(context("other-session" as SessionId), () => {});
     await expect(reader.read(f.handle, 0, 100)).rejects.toThrow("unavailable in this session");
+    await expect(
+      reader.read(f.handle, 0, 100, { find: "private", through: "evidence" }),
+    ).rejects.toThrow("unavailable in this session");
     expect(getBlob).not.toHaveBeenCalled();
   });
 

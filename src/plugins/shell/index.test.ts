@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type {
+  BackgroundProcessAccess,
   PluginHost,
   PreparedAction,
   ProcessResult,
@@ -7,7 +8,7 @@ import type {
   ToolContext,
   ToolDefinition,
 } from "../../contracts/index.ts";
-import { createShellPlugin, type ShellConfiguration, shellTool } from "./index.ts";
+import { createShellPlugin, type ShellConfiguration, shellStopTool, shellTool } from "./index.ts";
 
 const action = {} as PreparedAction;
 const base: ToolContext = {
@@ -229,6 +230,58 @@ describe("host-configured shell guidance", () => {
 });
 
 describe("background command tools", () => {
+  type Stop = Awaited<ReturnType<BackgroundProcessAccess["stop"]>>;
+  const stopped: Stop = {
+    handle: "bg_1",
+    command: "watch",
+    output: "结束",
+    state: "stopped",
+    exitCode: null,
+    more: false,
+    droppedBytes: 0,
+  };
+
+  async function receipt(value: Stop, maxOutputBytes = 4096) {
+    const context = {
+      ...base,
+      limits: { maxOutputBytes },
+      backgroundProcesses: { stop: async () => value, output: async () => stopped },
+    };
+    const prepared = await shellStopTool.prepare({ handle: "bg_1" }, context);
+    const result = await shellStopTool.execute(prepared, context);
+    const part = result.content[0];
+    if (part?.type !== "text") throw Error("Missing stop receipt");
+    return JSON.parse(part.text);
+  }
+
+  it("requires matching group evidence before treating a stop as verified", async () => {
+    expect(await receipt(stopped)).toEqual(stopped);
+    for (const change of [
+      { state: "unknown" },
+      { state: "timeout" },
+      { handle: "bg_2" },
+    ] as const) {
+      const other = { ...stopped, ...change };
+      expect(await receipt({ ...other, stoppedGroup: true })).toEqual(other);
+    }
+  });
+
+  it("preserves unread or dropped output without prompting for a final answer", async () => {
+    for (const change of [{ more: true }, { droppedBytes: 5 }]) {
+      const partial = { ...stopped, ...change, stoppedGroup: true as const };
+      expect(await receipt(partial)).toEqual(partial);
+    }
+  });
+
+  it("falls back to the intact receipt if the added text would push it over budget", async () => {
+    const confirmed = { ...stopped, stoppedGroup: true as const };
+    const full = await receipt(confirmed);
+    expect(full).toMatchObject({ ...confirmed, next: expect.stringContaining("Do not poll") });
+    const bytes = Buffer.byteLength(JSON.stringify([{ type: "text", text: JSON.stringify(full) }]));
+    expect(await receipt(confirmed, bytes - 1)).toEqual(stopped);
+    expect(await receipt(confirmed, bytes)).toEqual(full);
+  });
+
   async function names(workspaceAccess: "unconfigured" | "read-only" | "read-write") {
     const registered: string[] = [];
     await createShellPlugin({ workspaceAccess, interpreter: "sh", executableNames: [] }).setup({

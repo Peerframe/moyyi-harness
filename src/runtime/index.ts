@@ -22,6 +22,7 @@ import {
   type Scheduler,
   type SessionId,
   type SessionManagement,
+  type SessionSnapshot,
   type SessionStore,
   type Timestamp,
 } from "../contracts/index.ts";
@@ -260,8 +261,13 @@ export interface RuntimeServices {
   readonly modelDispatch?: ModelDispatch;
   readonly remainingRequests?: () => number;
   readonly toolFilter?: (name: string) => boolean;
+  /** Presentation only. Resolve once per granted tool when wiring the runtime. */
+  readonly toolGroup?: (name: string) => number;
   readonly singleTool?: NonNullable<CoreDeps["singleTool"]>;
-  readonly toolCatalog?: NonNullable<CoreDeps["toolCatalog"]>;
+  readonly toolCatalog?: (
+    snapshot: SessionSnapshot,
+    backgroundHandles: ReadonlySet<string>,
+  ) => ReturnType<NonNullable<CoreDeps["toolCatalog"]>>;
   readonly onSnapshot?: NonNullable<
     import("./files/writes.ts").WorkspaceWriteOptions["onSnapshot"]
   >;
@@ -341,7 +347,7 @@ export async function createRuntime(
   const replayClient = modelReplay
     ? new ReplayModelClient(modelReplay.records, { apiProfile: modelReplay.apiProfile })
     : undefined;
-  const { modelDispatch, toolFilter, onSnapshot } = services;
+  const { modelDispatch, toolFilter, toolGroup, onSnapshot } = services;
   const maxRequests = options.limits?.maxModelRequests ?? DEFAULT_LIMITS.maxModelRequests;
   const providerId = model?.provider;
   const connection =
@@ -720,15 +726,23 @@ export async function createRuntime(
       store,
       options.clock ?? { now: () => new Date().toISOString() as Timestamp },
     );
+    const tools = toolFilter
+      ? registry.tools.filter((tool) => toolFilter(tool.name))
+      : registry.tools;
     const deps: CoreDeps = {
       model: selectedClient,
       ...(recorder ? { settleModel: recorder.flush.bind(recorder) } : {}),
       profile,
       ...(services.remainingRequests ? { remainingRequests: services.remainingRequests } : {}),
-      tools: toolFilter ? registry.tools.filter((tool) => toolFilter(tool.name)) : registry.tools,
+      tools,
       store,
       policy,
-      context: new MinimalContextBuilder({ finalAccounting: options.finalAccounting === true }),
+      context: new MinimalContextBuilder({
+        finalAccounting: options.finalAccounting === true,
+        ...(toolGroup
+          ? { toolGroups: new Map(tools.map(({ name }) => [name, toolGroup(name)])) }
+          : {}),
+      }),
       validator: new AjvArgumentValidator(),
       preconditions: options.preconditions ?? new WorkspacePreconditions(),
       files,
@@ -795,10 +809,16 @@ export async function createRuntime(
           }
         : {}),
     };
+    const catalog = services.toolCatalog;
     core = new AgentCore({
       ...deps,
       ...(services.singleTool ? { singleTool: services.singleTool } : {}),
-      ...(services.toolCatalog ? { toolCatalog: services.toolCatalog } : {}),
+      ...(catalog
+        ? {
+            toolCatalog: (snapshot: SessionSnapshot) =>
+              catalog(snapshot, backgroundProcesses?.handlesFor(snapshot.sessionId) ?? new Set()),
+          }
+        : {}),
       ...(subagentRunner ? { subagents: subagentRunner } : {}),
     });
     if (subagentRunner && subagentLimits) {

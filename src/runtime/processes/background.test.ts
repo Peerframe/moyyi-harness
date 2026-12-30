@@ -89,8 +89,13 @@ async function until(
 describe("background commands", () => {
   it("returns a handle at once, streams new output incrementally and stops on request", async () => {
     const t = setup();
+    const owner = "session_bg" as SessionId;
+    const before = t.registry.handlesFor(owner);
     const started = await t.start("printf 'first\\n'; sleep 1; printf 'second\\n'; sleep 30");
     expect(started).toMatchObject({ termination: "background", handle: "bg_1", exitCode: null });
+    expect(before.size).toBe(0);
+    expect(t.registry.handlesFor(owner)).toEqual(new Set(["bg_1"]));
+    expect(t.registry.handlesFor("other" as SessionId).size).toBe(0);
     const access = t.access();
     const first = await until(
       () => access.output("bg_1", 8192),
@@ -102,9 +107,16 @@ describe("background commands", () => {
       (view) => view.output.includes("second"),
     );
     expect(second.output).not.toContain("first");
-    const stopped = await access.stop("bg_1");
-    expect(stopped.state).toBe("stopped");
+    const stopping = access.stop("bg_1");
+    // A poll can already see "stopped" while the group is still being reaped.
+    const poll = await access.output("bg_1", 8192);
+    expect(poll.state).toBe("stopped");
+    expect(poll).not.toHaveProperty("stoppedGroup");
+    expect(await stopping).toMatchObject({ state: "stopped", stoppedGroup: true });
     expect(t.registry.running).toBe(0);
+    expect(t.registry.handlesFor(owner).has("bg_1")).toBe(true);
+    await t.registry.closeAll();
+    expect(t.registry.handlesFor(owner).size).toBe(0);
   }, 20_000);
 
   it("reports the exit state and code, and can still be read afterwards", async () => {
@@ -115,6 +127,7 @@ describe("background commands", () => {
       (current) => current.state !== "running",
     );
     expect(view).toMatchObject({ state: "exited", exitCode: 3 });
+    expect(await t.access().stop("bg_1")).not.toHaveProperty("stoppedGroup");
     expect(existsSync(join(t.workspace, "out.txt"))).toBe(true);
   }, 20_000);
 

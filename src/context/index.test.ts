@@ -358,6 +358,62 @@ describe("MinimalContextBuilder", () => {
     );
   });
 
+  it("preserves the earlier tool groups when a trailing schema changes or a tool is unavailable", () => {
+    const common = [
+      "create",
+      "edit",
+      "list",
+      "read",
+      "read_document",
+      "search",
+      "shell",
+      "shell_output",
+      "shell_stop",
+      "todo_write",
+      "undo",
+    ];
+    const reader = "read_tool_output";
+    const external = ["mcp__a__read", "mcp__z__list"];
+    const names = [...common, reader, ...external];
+    const tools = names.toReversed().map((name) => ({
+      name,
+      description: name,
+      inputSchema: { type: "object" },
+    }));
+    const builder = new MinimalContextBuilder({
+      toolGroups: new Map([
+        [reader, 1],
+        ["mcp__a__read", 2],
+        ["mcp__z__list", 2],
+      ]),
+    });
+    const render = (catalog: typeof tools) =>
+      builder.build(input({ tools: catalog })).request.tools;
+    const initial = render(tools);
+    expect(initial.map((tool) => tool.name)).toEqual(names);
+    expect(render(tools.toReversed())).toEqual(initial);
+    expect(tools.map((tool) => tool.name)).toEqual(names.toReversed());
+    for (const [changed, count] of [
+      [reader, 11],
+      ["mcp__a__read", 12],
+    ] as const) {
+      const revised = render(
+        tools.map((tool) =>
+          tool.name === changed
+            ? { ...tool, inputSchema: { type: "object", additionalProperties: false } }
+            : tool,
+        ),
+      );
+      expect(canonical(revised.slice(0, count))).toBe(canonical(initial.slice(0, count)));
+      expect(revised[count]).not.toEqual(initial[count]);
+    }
+    const filtered = tools.filter(({ name }) => name !== reader);
+    expect(render(filtered)).toEqual(initial.filter(({ name }) => name !== reader));
+    expect(render([])).toEqual([]);
+    const defaults = new MinimalContextBuilder().build(input({ tools })).request;
+    expect(defaults.tools.map(({ name }) => name)).toEqual(names.toSorted());
+  });
+
   it("orders sections by stability while keeping registration order within each group", () => {
     const section = (id: string, stability: "static" | "session" | "turn") => ({
       id,

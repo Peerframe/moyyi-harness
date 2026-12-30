@@ -101,9 +101,10 @@ export interface CoreDeps {
   readonly autoCompactRatio?: number;
   /** Tighter owner allowance across consecutive runs, fixed at run admission. */
   readonly remainingRequests?: () => number;
-  /** Host may defer tools and shorten their descriptions, never grant tools or change schemas. */
+  /** Hosts may defer tools, describe them or reject targets, never grant tools or change schemas. */
   readonly toolCatalog?: (snapshot: SessionSnapshot) => {
     readonly deferred: ReadonlySet<string>;
+    readonly validateTarget?: ExecutionHost["validateTarget"];
     readonly descriptions: ReadonlyMap<string, string>;
   };
   /** A trusted host may narrow an unsteered run to one existing tool and one action. */
@@ -1110,6 +1111,7 @@ export class AgentCore {
         signal: run.controller.signal,
         ...(run.investigation ? { admissionSignal: run.investigation.signal } : {}),
         tools,
+        ...(catalog?.validateTarget ? { validateTarget: catalog.validateTarget } : {}),
         policy: this.#deps.policy,
         validator: this.#deps.validator,
         preconditions: this.#deps.preconditions,

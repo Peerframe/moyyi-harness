@@ -1,4 +1,11 @@
-import type { ActionDigest, Plugin } from "../../contracts/index.ts";
+import {
+  type ActionDigest,
+  canonicalizeJson,
+  type Plugin,
+  type ToolOutputMarkers,
+} from "../../contracts/index.ts";
+
+import { compactSection } from "./compact.ts";
 
 export const toolOutputPlugin: Plugin = {
   name: "tool-output",
@@ -8,7 +15,7 @@ export const toolOutputPlugin: Plugin = {
     host.registerTool({
       name: "read_tool_output",
       description:
-        "Retrieve a byte range from a tool-output handle returned in this session. Use it to inspect omitted evidence before drawing conclusions. offset starts at 0; length is 1–8192 UTF-8 bytes. Follow nextOffset for continuation. Handles grant no access to other sessions or files.",
+        "Read saved output by handle and UTF-8 byte offset (from 0). Short lookup: set find to the exact literal (256 bytes by default). Whole section: set through to the inclusive end literal and omit length (up to 16384 bytes). Continue at nextOffset without find if needed. Explicit length 1–8192 returns plain text.",
       inputSchema: {
         type: "object",
         additionalProperties: false,
@@ -16,8 +23,10 @@ export const toolOutputPlugin: Plugin = {
           handle: { type: "string", pattern: "^tool-output:[a-f0-9]{64}$" },
           offset: { type: "integer", minimum: 0, maximum: 67108864 },
           length: { type: "integer", minimum: 1, maximum: 8192 },
+          find: { type: "string", minLength: 1, maxLength: 256 },
+          through: { type: "string", minLength: 1, maxLength: 256 },
         },
-        required: ["handle", "offset", "length"],
+        required: ["handle", "offset"],
       },
       effect: { class: "read", reversibility: "not_applicable", verification: "not_applicable" },
       async prepare(args, context) {
@@ -32,9 +41,40 @@ export const toolOutputPlugin: Plugin = {
       async execute(action, context) {
         context.signal.throwIfAborted();
         if (!context.toolOutputs) throw Error("Recorded tool output capability is unavailable");
-        const args = action.payload as { handle: string; offset: number; length: number };
-        const text = await context.toolOutputs.read(args.handle, args.offset, args.length);
-        return { status: "succeeded", content: [{ type: "text", text }] };
+        const { handle, offset, length, find, through } = action.payload as ToolOutputMarkers & {
+          handle: string;
+          offset: number;
+          length?: number;
+        };
+        const section = through !== undefined && length === undefined;
+        const limit =
+          length ??
+          (find !== undefined && !section
+            ? Math.max(256, new TextEncoder().encode(find).byteLength)
+            : 8192);
+        const raw = await context.toolOutputs.read(handle, offset, limit, {
+          ...(find !== undefined ? { find } : {}),
+          ...(through !== undefined ? { through } : {}),
+          ...(section ? { pages: 2 } : {}),
+        });
+        const text = section ? compactSection(raw) : raw;
+        const content = [{ type: "text" as const, text }];
+        if (through === undefined && limit >= 4096) {
+          const page = JSON.parse(text);
+          if (page.nextOffset - page.offset >= 4096 && page.nextOffset < page.totalBytes) {
+            // Keep advice separate from source text and never displace evidence to fit it.
+            const hint = {
+              type: "text" as const,
+              text: `If a requested end marker is still ahead, read ONE next page with offset=${page.nextOffset}, through set to that exact marker, and no length. Repeat until nextOffset reaches endOffset. Copy values verbatim.`,
+            };
+            if (
+              new TextEncoder().encode(canonicalizeJson([...content, hint])).length <=
+              context.limits.maxOutputBytes
+            )
+              content.push(hint);
+          }
+        }
+        return { status: "succeeded", content };
       },
     });
   },

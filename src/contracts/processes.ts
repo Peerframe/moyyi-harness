@@ -53,7 +53,8 @@ export interface BackgroundProcessView {
 /** Session-bound access to background commands; supplied only to shell_output and shell_stop. */
 export interface BackgroundProcessAccess {
   output(handle: string, maxBytes: number): Promise<BackgroundProcessView>;
-  stop(handle: string): Promise<BackgroundProcessView>;
+  /** Only a completed stop can attest to closed streams and a vanished process group. */
+  stop(handle: string): Promise<BackgroundProcessView & { readonly stoppedGroup?: true }>;
 }
 
 export interface BackgroundProcessAccessFactory {

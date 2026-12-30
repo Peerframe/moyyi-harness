@@ -24,7 +24,7 @@ import { createRuntime, type Runtime, type RuntimeOptions } from "../runtime/ind
 import { requestedCommand, singleCommand } from "./command-report.ts";
 import { RequestMeter } from "./meter.ts";
 import type { BridgeMessage, FailureCode, WindowMessage } from "./protocol.ts";
-import { windowCatalog } from "./tool-catalog.ts";
+import { windowCatalog, windowToolOrder } from "./tool-catalog.ts";
 
 /** Paid requests per turn unless the owner's host file sets its own limit. */
 export const DEFAULT_REQUESTS = 30;
@@ -309,6 +309,7 @@ export class Bridge {
           remainingRequests: () => this.#limit - this.#meter.snapshot().requests,
           toolFilter: windowTools(host, start),
           toolCatalog: windowCatalog,
+          ...windowToolOrder(host.model?.provider),
           singleTool: () => singleCommand(this.#command, workspace),
           onSnapshot: (snapshot) => {
             // The atomic journal commit publishes the result entry before effect.updated.

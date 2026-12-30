@@ -1,36 +1,55 @@
-import type { SessionSnapshot } from "../contracts/index.ts";
+import { type SessionSnapshot, toolOutputHandle } from "../contracts/index.ts";
 
-// Delay tools that cannot yet have a target. Use the entire session so a
-// summary, a new turn or a failed read never hides a previously issued handle.
-export function windowCatalog(snapshot: SessionSnapshot) {
-  const deferred = new Set(["shell_output", "shell_stop", "read_tool_output", "undo"]);
-  for (const effect of snapshot.effects) {
-    if (effect.state === "succeeded" && effect.profile.reversibility === "snapshot") {
-      deferred.delete("undo");
-      break;
-    }
-  }
-  for (const { body } of snapshot.entries) {
-    if (body.kind === "tool_results" && body.outputBlobs?.length)
-      deferred.delete("read_tool_output");
-    if (body.kind === "assistant_message" && deferred.has("shell_stop")) {
-      for (const part of body.content) {
-        if (part.type !== "tool_call" || part.name !== "shell") continue;
-        try {
-          if (JSON.parse(part.rawArguments)?.background !== true) continue;
-          // The process registry still validates the actual session and handle.
-          deferred.delete("shell_output");
-          deferred.delete("shell_stop");
-          break;
-        } catch {
-          // Invalid arguments cannot have started a process.
-        }
-      }
-    }
-    if (!deferred.has("shell_stop") && !deferred.has("read_tool_output")) break;
-  }
+// Keep the common built-ins ahead of evolving retrieval options and the window's
+// variable MCP catalog. Never change groups as a session acquires handles.
+function deepSeekToolGroup(name: string) {
+  if (name.startsWith("mcp__")) return 2;
+  return name === "read_tool_output" ? 1 : 0;
+}
+
+export function windowToolOrder(provider: string | undefined) {
+  return provider === "deepseek" ? { toolGroup: deepSeekToolGroup } : {};
+}
+
+// Permission filtering happens before this hook. Keep the granted schemas
+// stable. Check targets against the pre-request state, even within a batch.
+export function windowCatalog(
+  snapshot: SessionSnapshot,
+  backgroundHandles: ReadonlySet<string> = new Set(),
+) {
   return {
-    deferred,
+    deferred: new Set<string>(),
+    validateTarget(name: string, args: unknown) {
+      if (name === "shell_output" || name === "shell_stop" || name === "read_tool_output") {
+        const handle = args && typeof args === "object" && "handle" in args ? args.handle : null;
+        if (name === "read_tool_output") {
+          // Include records covered by compaction and observations from failed tools.
+          if (
+            !snapshot.entries.some(
+              ({ body }) =>
+                body.kind === "tool_results" &&
+                body.outputBlobs?.some((ref) => toolOutputHandle(ref) === handle),
+            )
+          )
+            return "Use a tool-output handle returned in this session.";
+        } else if (typeof handle !== "string" || !backgroundHandles.has(handle)) {
+          return "Use a background handle returned by shell in this running session.";
+        }
+        return;
+      }
+      if (name !== "undo") return;
+      const id = args && typeof args === "object" && "snapshotId" in args ? args.snapshotId : null;
+      if (
+        !snapshot.effects.some(
+          (effect) =>
+            effect.id === id &&
+            effect.state === "succeeded" &&
+            effect.profile.class === "workspace_write" &&
+            effect.profile.reversibility === "snapshot",
+        )
+      )
+        return "Use a snapshotId from a successful write in this session.";
+    },
     descriptions: new Map([
       [
         "todo_write",

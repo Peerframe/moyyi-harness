@@ -163,12 +163,30 @@ export const shellStopTool: ToolDefinition = {
   },
   async execute(action, context) {
     if (!context.backgroundProcesses) throw Error("Background commands are unavailable");
-    const result = await context.backgroundProcesses.stop(
-      (action.payload as { handle: string }).handle,
-    );
+    const { handle } = action.payload as { handle: string };
+    const { stoppedGroup, ...result } = await context.backgroundProcesses.stop(handle);
+    let text = view(result);
+    if (stoppedGroup === true && result.handle === handle && result.state === "stopped") {
+      const confirmed = canonicalizeJson({
+        ...result,
+        stoppedGroup,
+        ...(result.more === false && result.droppedBytes === 0
+          ? {
+              next: "Stop verified: the process exited, streams closed and the process group is gone. Do not poll, run shell checks or stop it again to confirm. If no separate work remains, answer now from the recorded results.",
+            }
+          : {}),
+      });
+      // Never spill an otherwise complete receipt just to add guidance.
+      const content = [{ type: "text", text: confirmed }];
+      if (
+        new TextEncoder().encode(canonicalizeJson(content)).byteLength <=
+        context.limits.maxOutputBytes
+      )
+        text = confirmed;
+    }
     return {
       status: "succeeded",
-      content: [{ type: "text", text: view(result) }],
+      content: [{ type: "text", text }],
       evidence: `Background command ${result.handle} is ${result.state}.`,
     };
   },

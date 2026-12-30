@@ -82,6 +82,9 @@ async function* stream(request, signal) {
   if (/loop/.test(said) && !request.toolChoice) return yield* call("list", { path: "." });
   if (/create/.test(said) && !used) return yield* call("create", { path: "made.txt", text: "one\\n" });
   if (/shell/.test(said) && !used) return yield* call("shell", { command: "echo hi > shell.txt && cat shell.txt" });
+  if (said === "missing handle" && !used) return yield* call("shell_stop", { handle: "bg_1" });
+  if (said.startsWith("undo ") && !used) return yield* call("undo", { snapshotId: said.slice(5) });
+  if (said.endsWith("catalog bytes")) return yield* say(JSON.stringify(request.tools));
   if (/tools/.test(said)) return yield* say(request.tools.map((t) => t.name).join(","));
   if (/system/.test(said)) return yield* say(request.system.map((p) => p.text).join("\\n"));
   if (/recall/.test(said)) return yield* say(users.map(text).join("|"));
@@ -158,28 +161,78 @@ describe.concurrent("window bridge", slow, () => {
     expect(await b.close()).toBe(0);
   });
 
-  it("offers undo after a successful write and still respects the resumed permission", async () => {
+  it("keeps the exact work catalog across a write and respects the resumed permission", async () => {
     const { home, workspace } = setup();
     const b = open(home);
-    b.send({ type: "start", workspace, permission: "work", text: "tools" });
+    b.send({ type: "start", workspace, permission: "work", text: "catalog bytes" });
     const { session } = await b.until("ready");
     await b.until("done");
-    const offered = b.text().split(",");
-    expect(offered).toEqual(expect.arrayContaining(["read", "search", "create", "edit", "shell"]));
-    for (const name of ["undo", "shell_stop", "shell_output", "read_tool_output"])
-      expect(offered).not.toContain(name);
-    b.send({ type: "say", text: "create" });
+    const initial = b.text();
+    const offered = JSON.parse(initial).map((tool: { name: string }) => tool.name);
+    expect(offered).toEqual(
+      expect.arrayContaining(["read", "search", "create", "edit", "undo", "shell"]),
+    );
+    for (const name of ["shell_stop", "shell_output", "read_tool_output"])
+      expect(offered).toContain(name);
+    b.send({ type: "say", text: "create catalog bytes" });
     const ask = await b.until("ask");
     b.send({ type: "answer", id: ask.id, allow: true });
     expect(await b.until("done", 2)).toMatchObject({ outcome: "completed" });
+    expect(b.text()).toBe(initial + initial);
+    const id = (await b.until("result")).snapshot?.id;
+    if (!id) throw Error("missing snapshot");
     await b.close();
     for (const permission of ["work", "view"] as const) {
       const next = open(home);
       next.send({ type: "start", workspace, permission, text: "tools", resume: session });
       expect(await next.until("done")).toMatchObject({ outcome: "completed" });
-      expect(next.text().split(",").includes("undo")).toBe(permission === "work");
+      const names = next.text().split(",");
+      expect(names).toContain("read_tool_output");
+      for (const tool of ["shell", "shell_output", "shell_stop", "undo"])
+        expect(names.includes(tool)).toBe(permission === "work");
       await next.close();
     }
+    const undo = open(home);
+    undo.send({
+      type: "start",
+      workspace,
+      permission: "work",
+      text: `undo ${id}`,
+      resume: session,
+    });
+    const approval = await undo.until("ask");
+    expect(approval.tool).toBe("undo");
+    expect(existsSync(join(workspace, "made.txt"))).toBe(true);
+    undo.send({ type: "answer", id: approval.id, allow: true });
+    expect((await undo.until("result")).status).toBe("succeeded");
+    await undo.until("done");
+    expect(existsSync(join(workspace, "made.txt"))).toBe(false);
+    await undo.close();
+  });
+
+  it("rejects an unknown stop target before approval", async () => {
+    const { home, workspace } = setup();
+    const b = open(home);
+    b.send({ type: "start", workspace, permission: "work", text: "missing handle" });
+    const result = await b.until("result");
+    expect(result.status).toBe("failed");
+    expect(result.text).toMatch(/background handle/);
+    await b.until("done");
+    expect(b.seen.some((event) => event.type === "ask")).toBe(false);
+    await b.close();
+  });
+
+  it("rejects a premature undo before approval or execution", async () => {
+    const { home, workspace } = setup();
+    const b = open(home);
+    b.send({ type: "start", workspace, permission: "work", text: "undo made-up-id" });
+    const result = await b.until("result");
+    expect(result.status).toBe("failed");
+    expect(result.text).toMatch(/successful write in this session/);
+    await b.until("done");
+    expect(b.seen.some((event) => event.type === "ask")).toBe(false);
+    expect(readdirSync(workspace)).toEqual(["README.md"]);
+    await b.close();
   });
 
   it("does not run a refused command, and runs an allowed one in the workspace", async () => {

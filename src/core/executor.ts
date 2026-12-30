@@ -44,6 +44,8 @@ export interface ExecutionHost {
   /** Set only by a validated, explicit decision to close the current batch. */
   readonly declined?: () => boolean;
   readonly tools: readonly ToolDefinition[];
+  /** Reject an unavailable target on schema-checked, frozen arguments before preparation. */
+  readonly validateTarget?: (name: string, args: unknown) => string | undefined;
   readonly policy: PermissionPolicy;
   readonly validator: ArgumentValidator;
   readonly preconditions: PreconditionVerifier;
@@ -250,6 +252,8 @@ async function executeCallBody(call: ToolCallPart, host: ExecutionHost): Promise
     );
     if (!checked.valid) return say("failed", `Invalid tool arguments: ${checked.reason}`);
     args = snapshot(checked.value);
+    const rejection = host.validateTarget?.(tool.name, args);
+    if (rejection !== undefined) return say("failed", rejection);
   } catch (error) {
     return say("failed", `Invalid tool arguments: ${message(error)}`);
   }

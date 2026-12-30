@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import {
   canonicalizeJson,
@@ -10,6 +11,7 @@ import {
   type SessionStore,
   type ToolCallPart,
   type ToolContext,
+  type ToolOutputMarkers,
   type ToolOutputReaderFactory,
   type ToolResultProcessor,
   toolOutputHandle,
@@ -20,6 +22,21 @@ const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const size = (value: unknown) => encoder.encode(canonicalizeJson(value)).byteLength;
 const shortReminder = "Runtime reminder: repeated call; check existing evidence.";
 const handleCapacityError = "Tool output limit cannot fit an output retrieval handle";
+// Only successful observations already stored in full get a smaller first preview.
+const successPreviewBytes = 2 * 1024;
+
+function literal(value: string | undefined): Buffer | undefined {
+  if (value === undefined) return undefined;
+  if (
+    typeof value !== "string" ||
+    !value ||
+    value.length > 512 ||
+    !value.isWellFormed() ||
+    [...value].length > 256
+  )
+    throw Error("Tool output markers require 1 to 256 Unicode characters");
+  return Buffer.from(value);
+}
 
 /** Counting follows model call order, not the completion order of parallel reads. */
 export class RuntimeToolResults implements ToolResultProcessor, ToolOutputReaderFactory {
@@ -99,12 +116,16 @@ export class RuntimeToolResults implements ToolResultProcessor, ToolOutputReader
       throw Error("Tool output exceeds the existing blob limit");
     const blob = await this.store.putBlob(bytes);
     const outputBlob = { callId: input.result.callId, blob, bytes: bytes.byteLength };
+    const previewLimit =
+      input.result.status === "succeeded"
+        ? Math.min(input.maxOutputBytes, successPreviewBytes)
+        : input.maxOutputBytes;
     for (const candidate of [...reminders, undefined]) {
       // Joining two serialized one-part arrays replaces their closing/opening brackets with
       // one comma. Reserve the exact added bytes, then let the preview use the remaining cap.
       const reserved = candidate ? size([{ type: "text", text: candidate }]) - 1 : 0;
       try {
-        const preview = presentToolOutput(text, outputBlob, input.maxOutputBytes - reserved);
+        const preview = presentToolOutput(text, outputBlob, previewLimit - reserved);
         return {
           result: {
             ...input.result,
@@ -125,7 +146,12 @@ export class RuntimeToolResults implements ToolResultProcessor, ToolOutputReader
 
   create(context: ToolContext, guard: () => void) {
     return {
-      read: async (handle: string, offset: number, length: number): Promise<string> => {
+      read: async (
+        handle: string,
+        offset: number,
+        length: number,
+        markers: ToolOutputMarkers = {},
+      ): Promise<string> => {
         guard();
         if (!context.sessionId || !/^tool-output:[a-f0-9]{64}$/.test(handle))
           throw Error("Tool output handle is unavailable in this session");
@@ -137,6 +163,11 @@ export class RuntimeToolResults implements ToolResultProcessor, ToolOutputReader
           length > 8192
         )
           throw Error("Tool output range requires offset >= 0 and length between 1 and 8192 bytes");
+        const find = literal(markers.find);
+        const through = literal(markers.through);
+        const pages = markers.pages === undefined ? 1 : markers.pages;
+        if (pages !== 1 && (pages !== 2 || !through))
+          throw Error("Tool output pages must be 1, or 2 with a through marker");
         const session = await this.store.loadSession(context.sessionId);
         guard();
         const ref = session?.entries
@@ -150,38 +181,65 @@ export class RuntimeToolResults implements ToolResultProcessor, ToolOutputReader
         if (
           !bytes ||
           bytes.byteLength !== ref.bytes ||
+          !isUtf8(bytes) ||
           `sha256:${createHash("sha256").update(bytes).digest("hex")}` !== ref.blob
         )
           throw Error("Recorded tool output is missing or invalid");
-        decoder.decode(bytes);
         if (offset > bytes.length)
           throw Error("Tool output offset exceeds the recorded byte length");
-        let start = offset;
-        while (start < bytes.length && ((bytes[start] ?? 0) & 0xc0) === 0x80) start++;
-        let end = Math.min(bytes.length, start + length);
-        while (end > start && end < bytes.length && ((bytes[end] ?? 0) & 0xc0) === 0x80) end--;
-        const render = () =>
+        const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        const match = find ? data.indexOf(find, offset) : offset;
+        let start = match < 0 ? data.length : match;
+        while (start < data.length && ((data[start] ?? 0) & 0xc0) === 0x80) start++;
+        const stop = through ? data.indexOf(through, start) : -1;
+        const endOffset = through && stop >= 0 ? stop + through.length : null;
+        const boundary = (at: number) => {
+          // Leave a split terminator intact for a continuation with the same through marker.
+          if (endOffset !== null && at > stop && at < endOffset) return stop;
+          while (at > start && at < data.length && ((data[at] ?? 0) & 0xc0) === 0x80) at--;
+          return at;
+        };
+        const render = (end: number) =>
           canonicalizeJson({
             handle,
             offset: start,
             nextOffset: end,
-            totalBytes: bytes.length,
-            text: decoder.decode(bytes.subarray(start, end)),
+            totalBytes: data.length,
+            ...(find ? { found: match >= 0 } : {}),
+            ...(through ? { endOffset } : {}),
+            text: decoder.decode(data.subarray(start, end)),
           });
-        while (
-          end > start &&
-          size([{ type: "text", text: render() }]) > context.limits.maxOutputBytes
+        const fits = (end: number) =>
+          size([{ type: "text", text: render(end) }]) <= context.limits.maxOutputBytes;
+        let end = boundary(Math.min(endOffset ?? data.length, start + length));
+        // Resolve both pages against this single verified blob. Only extend a read
+        // when it reaches the exact terminator within the existing serialized budget.
+        if (
+          pages === 2 &&
+          endOffset !== null &&
+          endOffset > end &&
+          endOffset - start <= length * 2 &&
+          fits(endOffset)
         ) {
-          end--;
-          while (end > start && ((bytes[end] ?? 0) & 0xc0) === 0x80) end--;
+          end = endOffset;
+        } else if (!fits(end)) {
+          // Escaping can expand a page considerably. Search the serialized budget in logarithmic steps.
+          let low = start;
+          let high = end - 1;
+          while (low < high) {
+            const middle = Math.ceil((low + high) / 2);
+            if (fits(boundary(middle))) low = middle;
+            else high = middle - 1;
+          }
+          end = boundary(low);
         }
         if (
-          (end === start && start < bytes.length) ||
-          size([{ type: "text", text: render() }]) > context.limits.maxOutputBytes
+          (end === start && (start < data.length || !fits(start))) ||
+          (find && match >= 0 && end < start + find.length)
         )
           throw Error("Tool output range cannot fit the current output limit");
         guard();
-        return render();
+        return render(end);
       },
     };
   }

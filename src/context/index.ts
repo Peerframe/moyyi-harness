@@ -34,8 +34,15 @@ interface ProjectedEntry {
 /** Applies explicit, immutable compactions; never drops history to make a request fit. */
 export class MinimalContextBuilder implements ContextBuilder {
   readonly #accounting: boolean;
-  constructor(options: { readonly finalAccounting?: boolean } = {}) {
+  readonly #toolGroups: ReadonlyMap<string, number> | undefined;
+  constructor(
+    options: {
+      readonly finalAccounting?: boolean;
+      readonly toolGroups?: ReadonlyMap<string, number>;
+    } = {},
+  ) {
     this.#accounting = options.finalAccounting === true;
+    this.#toolGroups = options.toolGroups;
   }
 
   buildEvidenceAnswer(input: ContextInput): ContextResult {
@@ -46,7 +53,17 @@ export class MinimalContextBuilder implements ContextBuilder {
     );
   }
 
-  build(input: ContextInput): ContextResult {
+  build(source: ContextInput): ContextResult {
+    // Sort only tools admitted to this request. Every capacity projection and
+    // the recorded request reuse the same order without mutating the catalog.
+    const groups = this.#toolGroups;
+    const input = {
+      ...source,
+      tools: [...source.tools].sort((a, b) => {
+        const group = (groups?.get(a.name) ?? 0) - (groups?.get(b.name) ?? 0);
+        return group || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+      }),
+    };
     const projection = [...project(input.path)];
     let request = render(input, projection);
     let requiredTokens: number;
@@ -402,7 +419,7 @@ function render(input: ContextInput, projection: readonly ProjectedEntry[]): Mod
     origin: input.profile.origin,
     system,
     messages,
-    tools: [...input.tools].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
+    tools: input.tools,
     ...(input.toolChoice === undefined ? {} : { toolChoice: input.toolChoice }),
     maxOutputTokens: input.profile.maxOutputTokens,
   };
