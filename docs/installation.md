@@ -1,10 +1,12 @@
-# Install a local candidate
+# Install
 
 The `moyyi-harness` package holds the program the moyyi window starts, the CLI and the programmatic
-entry points. This is a **local candidate**, not an official release. No npm publication, GitHub
-Release, tag, signed installer, registry name reservation or automatic update is performed. The
-package retains `private: true`; its version, tarball SHA-256 and source revision identify a
-candidate. See [ADR 0069](decisions/0069-separate-release.md).
+entry points. A release is a verified tarball attached to a
+[GitHub Release](https://github.com/Peerframe/moyyi-harness/releases) with its SHA-256; the
+[README](../README.md) has the short instructions. A tarball you build yourself is a **local
+candidate**. Neither is published to npm, signed or updated automatically. The package retains
+`private: true`; its version, tarball SHA-256 and source revision identify it. See
+[ADR 0069](decisions/0069-separate-release.md).
 
 ## Requirements
 

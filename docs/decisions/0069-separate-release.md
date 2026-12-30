@@ -1,7 +1,7 @@
 # ADR 0069: Separate release and interface version
 
 - Date: 2026-12-30
-- Status: accepted by the owner; publication is not decided
+- Status: accepted by the owner; released from `Peerframe/moyyi-harness` through GitHub Releases
 
 ## Context
 
