@@ -1,8 +1,16 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   ActionDigest,
   BackgroundProcessView,
@@ -167,15 +175,37 @@ describe("background commands", () => {
 
   it("limits concurrent commands and stops everything on close, removing scratch directories", async () => {
     const t = setup();
-    const before = readdirSync(tmpdir()).filter((name) => name.startsWith("moyyi-process-")).length;
+    // Other test files create scratch directories in the shared one at the same time.
+    const own = mkdtempSync(join(tmpdir(), "moyyi-bg-tmp-"));
+    vi.stubEnv("TMPDIR", own);
+    cleanups.push(() => {
+      vi.unstubAllEnvs();
+      rmSync(own, { recursive: true, force: true });
+    });
     for (let i = 0; i < MAX_BACKGROUND_RUNNING; i++) await t.start("sleep 30");
     await expect(t.start("sleep 30")).rejects.toThrow(`At most ${MAX_BACKGROUND_RUNNING}`);
+    expect(readdirSync(own)).toHaveLength(MAX_BACKGROUND_RUNNING);
     await t.registry.closeAll();
     expect(t.registry.running).toBe(0);
-    expect(readdirSync(tmpdir()).filter((name) => name.startsWith("moyyi-process-")).length).toBe(
-      before,
-    );
+    expect(readdirSync(own)).toEqual([]);
     await expect(t.start("sleep 1")).rejects.toThrow("closed");
+  }, 20_000);
+
+  // Closing the output streams must not hide a command that outlived its sandbox launcher.
+  it("leaves nothing running when commands are stopped while their sandbox starts", async () => {
+    for (let round = 0; round < 5; round++) {
+      const t = setup();
+      const beats = Array.from({ length: 3 }, (_, i) => join(t.workspace, `beat-${i}`));
+      for (let i = 0; i < beats.length; i++)
+        await t.start(`exec >/dev/null 2>&1; while :; do echo x >> beat-${i}; sleep 0.02; done`);
+      await delay(round * 4);
+      await t.registry.closeAll();
+      const written = () =>
+        beats.map((path) => (existsSync(path) ? readFileSync(path, "utf8").length : 0));
+      const atClose = written();
+      await delay(250);
+      expect(written()).toEqual(atClose);
+    }
   }, 20_000);
 
   it("bounds foreground and background time limits separately", async () => {

@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { rm } from "node:fs/promises";
 import { resolve } from "node:path";
 import type {
@@ -9,9 +8,8 @@ import type {
   SessionId,
   ToolContext,
 } from "../../contracts/index.ts";
-import type { prepareNativeSandbox } from "./sandbox.ts";
-
-type Plan = Awaited<ReturnType<typeof prepareNativeSandbox>>;
+import type { NativeSandboxPlan } from "./sandbox.ts";
+import { spawnSandboxGroup } from "./sandbox-group.ts";
 
 export const MAX_BACKGROUND_RUNNING = 4;
 const MAX_RETAINED_BYTES = 1024 * 1024;
@@ -65,7 +63,7 @@ export class BackgroundProcesses implements BackgroundProcessAccessFactory {
 
   /** Spawns the sandboxed group; the caller has already re-checked the approved proposal. */
   start(input: {
-    readonly plan: Plan;
+    readonly plan: NativeSandboxPlan;
     readonly proposal: PreparedProcess;
     readonly sessionId: SessionId;
     readonly scratch: string;
@@ -79,12 +77,11 @@ export class BackgroundProcesses implements BackgroundProcessAccessFactory {
       );
     this.#prune();
     const handle = `bg_${this.#next++}`;
-    const child = spawn(input.plan.command, [...input.plan.args], {
-      cwd: resolve(input.proposal.workspaceRoot, input.proposal.cwd),
-      env: { ...input.plan.env },
-      detached: true,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const group = spawnSandboxGroup(
+      input.plan,
+      resolve(input.proposal.workspaceRoot, input.proposal.cwd),
+    );
+    const { child } = group;
     let exited = false;
     let closed = false;
     let stoppingAt: number | undefined;
@@ -108,28 +105,15 @@ export class BackgroundProcesses implements BackgroundProcessAccessFactory {
         if (entry.state === "running") entry.state = state;
         if (stoppingAt === undefined) {
           stoppingAt = performance.now();
-          signal("SIGTERM");
+          group.signal("SIGTERM");
         }
       },
     };
-    const signal = (name: NodeJS.Signals) => {
-      if (entry.groupGone || !child.pid || child.pid < 2 || child.pid === process.pid) return;
-      try {
-        process.kill(-child.pid, name);
-      } catch {}
-    };
     const alive = () => {
-      if (entry.groupGone || !child.pid) return false;
-      try {
-        process.kill(-child.pid, 0);
-        return true;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ESRCH") {
-          entry.groupGone = true;
-          return false;
-        }
-        return true;
-      }
+      if (!group.gone()) return true;
+      // A command that never started has no group to confirm.
+      if (child.pid) entry.groupGone = true;
+      return false;
     };
     let finished = false;
     const finish = () => {
@@ -156,11 +140,11 @@ export class BackgroundProcesses implements BackgroundProcessAccessFactory {
       const age = performance.now() - stoppingAt;
       if (!killed && age >= TERMINATE_GRACE_MS) {
         killed = true;
-        signal("SIGKILL");
+        group.signal("SIGKILL");
       }
       if (exited && closed && !alive()) finish();
       else if (age >= STOP_DEADLINE_MS) {
-        signal("SIGKILL");
+        group.signal("SIGKILL");
         this.#uncertain = true;
         entry.state = "unknown";
         finish();

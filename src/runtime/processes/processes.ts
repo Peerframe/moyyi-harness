@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { accessSync, constants, lstatSync, realpathSync, type Stats } from "node:fs";
 import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -15,6 +14,7 @@ import type {
 import { assertUnprotected } from "../preconditions.ts";
 import type { BackgroundProcesses } from "./background.ts";
 import { prepareNativeSandbox } from "./sandbox.ts";
+import { spawnSandboxGroup } from "./sandbox-group.ts";
 
 const MAX_COMMAND_BYTES = 16_384;
 const MAX_TIMEOUT_MS = 600_000;
@@ -322,37 +322,9 @@ async function runGroup(
     let finished = false;
     let stoppingAt: number | undefined;
     let killed = false;
-    let groupGone = false;
     let signalExit = false;
-    const child = spawn(plan.command, [...plan.args], {
-      cwd: resolve(proposal.workspaceRoot, proposal.cwd),
-      env: { ...plan.env },
-      detached: true,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    const signalGroup = (signal: NodeJS.Signals) => {
-      if (groupGone || !child.pid || child.pid < 2 || child.pid === process.pid) return;
-      try {
-        process.kill(-child.pid, signal);
-      } catch {
-        // A group can disappear or become unsignalable while the child exits. Confirm
-        // closure below; an error is not evidence either of success or of a live group.
-      }
-    };
-    const groupAlive = () => {
-      if (groupGone || !child.pid) return false;
-      try {
-        process.kill(-child.pid, 0);
-        return true;
-      } catch (error) {
-        if (error instanceof Error && "code" in error && error.code === "ESRCH") {
-          // Never target a recycled numeric group after observing this group's disappearance.
-          groupGone = true;
-          return false;
-        }
-        return true;
-      }
-    };
+    const group = spawnSandboxGroup(plan, resolve(proposal.workspaceRoot, proposal.cwd));
+    const { child } = group;
     const finish = () => {
       if (finished) return;
       finished = true;
@@ -368,7 +340,7 @@ async function runGroup(
         exitCode,
         output: text,
         truncated,
-        ...(termination === "cancelled" && signalExit && exited && closed && groupGone
+        ...(termination === "cancelled" && signalExit && exited && closed && group.gone()
           ? { stoppedGroup: true as const }
           : {}),
       });
@@ -377,7 +349,7 @@ async function runGroup(
       if (!termination || termination === "exited") termination = reason;
       if (stoppingAt === undefined) {
         stoppingAt = performance.now();
-        signalGroup("SIGTERM");
+        group.signal("SIGTERM");
       }
     };
     const aborted = () => stop("cancelled");
@@ -392,14 +364,14 @@ async function runGroup(
       if (context.signal.aborted) stop("cancelled");
       if (stoppingAt === undefined) return;
       const age = performance.now() - stoppingAt;
-      const alive = groupAlive();
+      const gone = group.gone();
       if (!killed && age >= TERMINATE_GRACE_MS) {
         killed = true;
-        signalGroup("SIGKILL");
+        group.signal("SIGKILL");
       }
-      if (exited && closed && !alive) finish();
+      if (exited && closed && gone) finish();
       else if (age >= STOP_DEADLINE_MS) {
-        signalGroup("SIGKILL");
+        group.signal("SIGKILL");
         // Detached descendants can retain pipes beyond the owned group. Never wait forever
         // or label this uncertain outcome a clean exit.
         termination = "unknown";
@@ -436,7 +408,7 @@ async function runGroup(
     });
     child.once("close", () => {
       closed = true;
-      if (exited && !groupAlive()) finish();
+      if (exited && group.gone()) finish();
     });
     context.signal.addEventListener("abort", aborted, { once: true });
     if (context.signal.aborted) aborted();

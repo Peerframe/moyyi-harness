@@ -199,6 +199,27 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
       expect(t.read("result")).toBe("approved");
     });
 
+    // Closing the output streams must not hide a command that outlived its sandbox launcher.
+    it("leaves nothing running when cancelled while the sandbox starts", async () => {
+      for (let round = 0; round < 10; round++) {
+        const t = setup();
+        const run = t
+          .execute(
+            await t.prepare("exec >/dev/null 2>&1; while :; do echo x >> beat; sleep 0.02; done"),
+          )
+          .run();
+        void delay(round * 4).then(() => t.abort.abort());
+        // An abort that arrives before the command starts is refused instead.
+        const result = await run.catch((error: Error) => error);
+        if (!(result instanceof Error)) expect(result.termination).toBe("cancelled");
+        const beat = join(t.workspace, "beat");
+        const written = () => (existsSync(beat) ? readFileSync(beat, "utf8").length : 0);
+        const atReturn = written();
+        await delay(150);
+        expect(written()).toBe(atReturn);
+      }
+    }, 20_000);
+
     it("refuses revoked and cancelled capabilities before starting", async () => {
       const t = setup();
       const cap = t.execute(await t.prepare("printf unexpected > result"));
